@@ -66,3 +66,14 @@ Final (app backtest, 365 din, default settings):
 - `app/utils/position_manager.py` — risk, exits, broker-side SL-LIMIT
 - `app/api/smart_api_wrapper.py` — Angel One (orders, SL orders, OI build-up, websocket creds)
 - `legacy/` — purana v1 code jo ab use nahi hota (delete nahi kiya)
+
+## Phone par chalana (same Wi-Fi)
+
+Default OFF hai, kyunki dashboard se asli order lag sakte hain.
+
+1. `.env` mein do line jodein: `HOST=0.0.0.0` aur `DASHBOARD_PASSWORD=<koi lamba password, 6+ characters>`
+2. `python run.py` dobara chalayein. Terminal mein "On your phone → http://192.168.x.x:5000" dikhega. Windows Firewall pooche to sirf **Private network** allow karein.
+3. Phone (usi Wi-Fi par) mein wahi address kholein, password daalein. Browser menu se "Add to Home screen" karke app jaisa icon bana sakte hain.
+
+Router par port-forward **kabhi na karein** (HTTP encrypted nahi hai). Ghar ke bahar se chahiye to Tailscale jaisa private VPN lagayein aur address `ALLOWED_HOSTS` mein jodein agar IP ki jagah naam use ho.
+Computer chalu aur bot running rehna zaroori hai — phone sirf remote control hai.

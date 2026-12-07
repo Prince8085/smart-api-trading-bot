@@ -71,6 +71,7 @@ class SmartAPIWrapper:
         self._opt = None  # NFO options subset
         self._ltp_cache = {}
         self._last_call = 0.0
+        self._rate_lock = threading.Lock()
         if self.configured():
             self.login()
         else:
@@ -119,11 +120,13 @@ class SmartAPIWrapper:
             return self.login()
         return True
 
-    def _throttle(self, gap=0.35):
-        dt = time.time() - self._last_call
-        if dt < gap:
-            time.sleep(gap - dt)
-        self._last_call = time.time()
+    def _throttle(self, gap=0.4):
+        # many agent threads share one Angel rate limit: space calls under a lock
+        with self._rate_lock:
+            dt = time.time() - self._last_call
+            if dt < gap:
+                time.sleep(gap - dt)
+            self._last_call = time.time()
 
     def _call(self, fn, *a, retries=3, **kw):
         """Call a SmartConnect method with rate-limit + expired-session handling."""
@@ -349,9 +352,15 @@ class SmartAPIWrapper:
         """Raw candles for any token (e.g. an option contract) between two datetimes. Naive-IST index."""
         if not self.ensure_session():
             return pd.DataFrame()
-        resp = self._call(self.smart_api.getCandleData, {
-            "exchange": exchange, "symboltoken": str(token), "interval": interval,
-            "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")})
+        params = {"exchange": exchange, "symboltoken": str(token), "interval": interval,
+                  "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")}
+        resp = None
+        for attempt in range(3):
+            resp = self._call(self.smart_api.getCandleData, params)
+            if resp and resp.get("status"):
+                break
+            logger.warning(f"candles {exchange}:{token} failed: {(resp or {}).get('message', 'no response')}")
+            time.sleep(1.5 * (attempt + 1))  # usually Angel's rate limit
         if not (resp and resp.get("status") and resp.get("data")):
             return pd.DataFrame()
         df = pd.DataFrame(resp["data"], columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -362,10 +371,13 @@ class SmartAPIWrapper:
         return df.set_index("timestamp").sort_index()
 
     def _yf_fallback(self, symbol, interval, days):
+        # never substitute a different candle size (daily requests once silently got 5-minute bars)
+        yi = {"ONE_MINUTE": "1m", "FIVE_MINUTE": "5m", "FIFTEEN_MINUTE": "15m"}.get(interval)
+        if not yi:
+            return pd.DataFrame()
         try:
             import yfinance as yf
             tick = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK", "FINNIFTY": "NIFTY_FIN_SERVICE.NS"}.get(symbol.upper(), f"{symbol.upper()}.NS")
-            yi = {"ONE_MINUTE": "1m", "FIVE_MINUTE": "5m", "FIFTEEN_MINUTE": "15m"}.get(interval, "5m")
             df = yf.download(tick, period=f"{min(max(days, 1), 59)}d", interval=yi, progress=False, auto_adjust=False)
             if df is None or df.empty:
                 return pd.DataFrame()

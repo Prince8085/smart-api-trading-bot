@@ -74,6 +74,8 @@ def create_app():
     app = Flask(__name__, template_folder=os.path.join(root, "templates"), static_folder=os.path.join(root, "static"))
     app.config["C"] = build_components()
     from app.api.routes import register
+    from app.security import protect
+    protect(app)
     register(app)
     app.config["C"]["bot"].start_agents()
     return app

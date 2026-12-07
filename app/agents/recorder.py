@@ -103,8 +103,9 @@ class OptionRecorderAgent(Agent):
         ex, tok = api.price_ref(sym)
         und = api.get_candles_token(ex, tok, "ONE_MINUTE", start, end)
         if und is None or und.empty:
-            # holiday / no data: write an empty marker so we do not retry forever
-            self._write(pd.DataFrame(), "options", sym, day)
+            # holiday OR a temporary API failure — we cannot tell them apart, so write nothing:
+            # a missing file is retried on the next run, an empty marker would lose the day forever
+            logger.warning(f"recorder: no index candles for {sym} {day}; will retry later")
             return 0
         self._write(und, "underlying", sym, day)
         ref = api.resolve(sym)
@@ -116,12 +117,13 @@ class OptionRecorderAgent(Agent):
         n_side = int(S.get("recorder_strikes_each_side"))
         lo, hi = float(und["low"].min()), float(und["high"].max())
         expiries = [e for e in uni.expiries(sym, oex) if pd.Timestamp(e).date() >= day][:2]
-        frames = []
+        frames, asked = [], 0
         for exp in expiries:
             # strikes covering the whole day's range plus n_side steps on each side
             centre = (lo + hi) / 2
             width = int((hi - lo) / step / 2) + n_side
             for c in uni.chain(sym, oex, expiry=exp, center=centre, n=width):
+                asked += 1
                 df = api.get_candles_token(oex, c["token"], "ONE_MINUTE", start, end)
                 if df is None or df.empty:
                     continue
@@ -129,9 +131,12 @@ class OptionRecorderAgent(Agent):
                 df["token"], df["tradingsymbol"] = c["token"], c["tradingsymbol"]
                 df["strike"], df["option_type"], df["expiry"] = c["strike"], c["option_type"], c["expiry"]
                 frames.append(df)
-        out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        if len(frames) < 0.9 * asked or not frames:
+            logger.warning(f"recorder: only {len(frames)}/{asked} contracts for {sym} {day}; will retry later")
+            return 0
+        out = pd.concat(frames, ignore_index=True)
         self._write(out, "options", sym, day)
-        return out["token"].nunique() if not out.empty else 0
+        return out["token"].nunique()
 
     def _write(self, df, kind, sym, day):
         p = self._path(kind, sym, day)
