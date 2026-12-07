@@ -77,9 +77,9 @@ pip install -r requirements_updated.txt
 Edit the `.env` file in the root directory to add your API keys:
 
 ```
-API_KEY=***REMOVED***
-SECRET_KEY=***REMOVED***
-CLIENT_CODE=***REMOVED***
+API_KEY=your_api_key
+SECRET_KEY=your_secret_key
+CLIENT_CODE=your_client_code
 # Add your Groq API key below
 GROQ_API_KEY=your_groq_api_key_here
 # Add your News API key below (optional)

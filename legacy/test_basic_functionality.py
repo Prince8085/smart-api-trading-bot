@@ -70,9 +70,9 @@ def test_mock_api():
         # Initialize API wrapper
         load_dotenv()
         api_wrapper = MockAPIWrapper(
-            api_key=os.getenv("API_KEY", "***REMOVED***"),
-            secret_key=os.getenv("SECRET_KEY", "***REMOVED***"),
-            client_code=os.getenv("CLIENT_CODE", "***REMOVED***")
+            api_key=os.getenv("API_KEY", "your_api_key"),
+            secret_key=os.getenv("SECRET_KEY", "your_secret_key"),
+            client_code=os.getenv("CLIENT_CODE", "your_client_code")
         )
         
         # Test getting historical data
@@ -147,9 +147,9 @@ def test_data_processor():
         # Initialize components
         load_dotenv()
         api_wrapper = MockAPIWrapper(
-            api_key=os.getenv("API_KEY", "***REMOVED***"),
-            secret_key=os.getenv("SECRET_KEY", "***REMOVED***"),
-            client_code=os.getenv("CLIENT_CODE", "***REMOVED***")
+            api_key=os.getenv("API_KEY", "your_api_key"),
+            secret_key=os.getenv("SECRET_KEY", "your_secret_key"),
+            client_code=os.getenv("CLIENT_CODE", "your_client_code")
         )
         data_processor = DataProcessor()
         
@@ -193,9 +193,9 @@ def test_technical_analyzer():
         # Initialize components
         load_dotenv()
         api_wrapper = MockAPIWrapper(
-            api_key=os.getenv("API_KEY", "***REMOVED***"),
-            secret_key=os.getenv("SECRET_KEY", "***REMOVED***"),
-            client_code=os.getenv("CLIENT_CODE", "***REMOVED***")
+            api_key=os.getenv("API_KEY", "your_api_key"),
+            secret_key=os.getenv("SECRET_KEY", "your_secret_key"),
+            client_code=os.getenv("CLIENT_CODE", "your_client_code")
         )
         technical_analyzer = TechnicalAnalyzer()
         

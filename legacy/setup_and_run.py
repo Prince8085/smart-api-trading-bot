@@ -138,8 +138,8 @@ def main():
             
             # Update API wrapper initialization
             content = content.replace(
-                "api_wrapper = SmartAPIWrapper(\n    api_key=os.getenv(\"API_KEY\", \"***REMOVED***\"),\n    secret_key=os.getenv(\"SECRET_KEY\", \"***REMOVED***\"),\n    client_code=os.getenv(\"CLIENT_CODE\", \"***REMOVED***\")",
-                "api_wrapper = SmartAPIWrapper(\n    api_key=os.getenv(\"API_KEY\", \"***REMOVED***\"),\n    secret_key=os.getenv(\"SECRET_KEY\", \"***REMOVED***\"),\n    client_code=os.getenv(\"CLIENT_CODE\", \"***REMOVED***\"),\n    totp=os.getenv(\"TOTP\")"
+                "api_wrapper = SmartAPIWrapper(\n    api_key=os.getenv(\"API_KEY\", \"your_api_key\"),\n    secret_key=os.getenv(\"SECRET_KEY\", \"your_secret_key\"),\n    client_code=os.getenv(\"CLIENT_CODE\", \"your_client_code\")",
+                "api_wrapper = SmartAPIWrapper(\n    api_key=os.getenv(\"API_KEY\", \"your_api_key\"),\n    secret_key=os.getenv(\"SECRET_KEY\", \"your_secret_key\"),\n    client_code=os.getenv(\"CLIENT_CODE\", \"your_client_code\"),\n    totp=os.getenv(\"TOTP\")"
             )
             
             # Write updated file

@@ -44,9 +44,9 @@ This script will:
 Make sure your `.env` file contains the correct API keys:
 
 ```
-API_KEY=***REMOVED***
-SECRET_KEY=***REMOVED***
-CLIENT_CODE=***REMOVED***
+API_KEY=your_api_key
+SECRET_KEY=your_secret_key
+CLIENT_CODE=your_client_code
 GROQ_API_KEY=your_groq_api_key_here
 NEWS_API_KEY=your_news_api_key_here
 ```

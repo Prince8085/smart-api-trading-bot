@@ -106,8 +106,8 @@ Contributions are welcome!
 
 ## 📬 Contact
 
-- **Author**: [Prince Kachhwaha](mailto:kachhwahaprince@gmail.com)
-- **GitHub**: [Prince8085](https://github.com/Prince8085)
+- **Author**: [Your Name](mailto:your.email@example.com)
+- **GitHub**: [your-username](https://github.com/your-username)
 
 ---
 

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.env
+scrip_master.json
+logs/
+*.log
+.vscode/
+state/
+
+# local-only folders
+backup_v1/
+*.bundle
+data/

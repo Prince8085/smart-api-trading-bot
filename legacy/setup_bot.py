@@ -132,9 +132,9 @@ def setup_api_keys():
     if not os.path.exists(".env"):
         logger.info("Creating .env file")
         with open(".env", "w") as f:
-            f.write("API_KEY=***REMOVED***\n")
-            f.write("SECRET_KEY=***REMOVED***\n")
-            f.write("CLIENT_CODE=***REMOVED***\n")
+            f.write("API_KEY=your_api_key\n")
+            f.write("SECRET_KEY=your_secret_key\n")
+            f.write("CLIENT_CODE=your_client_code\n")
             f.write("# Add your Groq API key below\n")
             f.write("GROQ_API_KEY=\n")
             f.write("# Add your News API key below (optional)\n")
