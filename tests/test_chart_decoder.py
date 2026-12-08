@@ -85,3 +85,11 @@ def test_change_uses_the_exchange_previous_close_when_known(settings, market_tim
     out = run(settings, trend_frame(settings, 1.0), price=30000.0, official_close=29900.0)
     assert out["change"] == 100.0 and out["change_pct"] == 0.33
     assert {"name": "Kal ka close", "price": 29900.0, "kind": "support"} in out["levels"]
+
+
+def test_decoder_reports_structure_on_three_timeframes_without_changing_the_verdict(settings, market_time):
+    market_time["now"] = datetime(2026, 12, 9, 11, 0)
+    held = dict(signal="HOLD", blocked_by=["x"], score=0)
+    out = run(settings, trend_frame(settings, 1.0), result=held)
+    assert [v["tf"] for v in out["structure"]["rows"]] == ["5 min", "15 min", "1 ghanta"]
+    assert out["structure"]["summary"] and out["action"]["verdict"] == "WAIT"

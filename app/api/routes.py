@@ -12,7 +12,7 @@ from app.backtest.backtester import Backtester
 from app.config.settings import Settings
 from app.models.market_ai import MarketAI
 from app.utils import clock
-from app.utils.candles import BAR_MIN, CandleStore, closed_bars
+from app.utils.candles import BAR_MIN, CandleStore, closed_bars, history_warning
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +205,7 @@ def register(app):
 
     # ------------------------------------------------------------------ chart
     store = CandleStore(api)
-    ai = MarketAI(api_key=os.getenv("GROQ_API_KEY"))
+    ai = MarketAI(api_key=os.getenv("NVIDIA_API_KEY"))
     marker_cache = {}
     to_ts = lambda t: int(pd.Timestamp(t).timestamp())  # naive IST shown as-is
 
@@ -484,6 +484,7 @@ def register(app):
         df = api.get_historical_data(sym, "NSE", tf, days=days + 21)  # +3 weeks warm-up for the noise area
         if df is None or df.empty:
             return err("No historical data")
+        warning = history_warning(df)
         lot = api.lot_size(sym)
         ivd = _vix_iv(sym, days + 30)
         iv = None
@@ -495,7 +496,9 @@ def register(app):
         ref = api.resolve(sym) if hasattr(api, "resolve") else None
         res = Backtester(engine, S).run(df, sym, lot_size=lot, bar_minutes=bm, iv_by_day=ivd, iv=iv, strike_step=step,
                                         exchange=(ref or {}).get("exchange", "NSE"))
-        res["data_source"] = "simulated" if getattr(api, "is_simulation", False) else "Angel One history"
+        res["warning"] = warning
+        res["data_source"] = ("simulated" if getattr(api, "is_simulation", False) else
+                              "Yahoo (delayed)" if df.attrs.get("source") == "yahoo" else "Angel One history")
         res["iv_source"] = "India VIX (daily)" if ivd else f"realised volatility {iv * 100:.0f}%" if iv else "fixed IV"
         return ok(result=res)
 

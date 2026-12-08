@@ -63,6 +63,10 @@
     el('dk-act').className='act '+a.verdict;
     el('dk-act').innerHTML=`<div class="act-t">${esc(a.title)}</div><ul>${a.why.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`;
     el('dk-story').innerHTML=f.story.map(s=>`<li>${esc(s)}</li>`).join('');
+    const st=f.structure;
+    el('dk-struct').innerHTML=st.rows.map(x=>{ const side=x.trend==='up'?'up':x.trend==='down'?'down':'flat';
+      return `<div class="scn ${side}"><b>${esc(x.tf)}: ${esc(x.label)}</b><span>${esc(x.text)}</span></div>`; }).join('')
+      + `<div class="dk-time">${esc(st.summary)}</div>`;
     const cd=f.candle;
     el('dk-factors').innerHTML=[{name:'Pichli candle', side:cd.side, text:`${cd.name} — ${cd.text}`}, ...f.factors]
       .map(x=>`<div class="fx"><s class="${x.side}">${arrow(x.side)}</s><em>${esc(x.name)}</em><span>${esc(x.text)}</span></div>`).join('');

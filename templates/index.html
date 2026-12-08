@@ -309,6 +309,7 @@ tr.best td{background:var(--up-bg)}
       <div class="meter-l"><span>Mandi</span><b id="dk-mood">—</b><span>Tezi</span></div>
       <div class="act" id="dk-act"></div>
       <h3>Aaj market mein kya hua</h3><ul class="story" id="dk-story"></ul>
+      <h3>Market structure</h3><div id="dk-struct"></div>
       <h3>Kab kya karna hai</h3><div id="dk-scn"></div>
       <h3>Chart ke ishare</h3><div class="chips-f" id="dk-factors"></div>
       <h3>Level ladder</h3><div class="ladder" id="dk-ladder"></div>
@@ -765,8 +766,9 @@ $('#bt-run').onclick=async()=>{
     const cls=v=>v>0?'color:var(--up)':v<0?'color:var(--down)':'';
     const setups=Object.entries(r.by_setup||{}).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v.trades}</td><td>${v.wins}</td><td style="${cls(v.net)}">${sgn(v.net)}</td></tr>`).join('');
     const reasons=Object.entries(r.exit_reasons||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ');
+    const short=r.warning?`<div class="panel" style="padding:10px 14px;margin-bottom:12px;color:var(--down)">${esc(r.warning)}</div>`:'';
     const skipped=Object.entries(r.skipped_signals||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ');
-    $('#bt-out').innerHTML=`
+    $('#bt-out').innerHTML=short+`
       <div class="stats">${[['Net P&L',`<span style="${cls(r.net_pnl)}">${sgn(r.net_pnl)}</span>`],['Return',r.return_pct+'%'],['Trades',r.trades],['Win rate',r.win_rate+'%'],['Profit factor',r.profit_factor??'—'],['Avg R per trade',r.avg_r],['Max drawdown',`${rs(r.max_drawdown)} (${r.max_drawdown_pct}%)`],['Charges paid',rs(r.charges_paid)]]
         .map(([k,v])=>`<div class="stat"><div class="k">${k}</div><div class="v num-xl">${v}</div></div>`).join('')}</div>
       <div class="panel" style="padding:8px;margin-bottom:16px"><div id="equity"></div></div>

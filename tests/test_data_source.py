@@ -6,7 +6,7 @@ import pandas as pd
 import requests
 
 from app.api.smart_api_wrapper import SmartAPIWrapper
-from app.utils.candles import CandleStore
+from app.utils.candles import CandleStore, history_warning
 
 ROW = [["2026-12-09T10:00:00+05:30", 1, 2, 0.5, 1.5, 0]]
 
@@ -75,3 +75,42 @@ def test_a_yahoo_first_load_is_replaced_as_soon_as_angel_answers(market_time):
     assert store.get("NIFTY", "FIVE_MINUTE").attrs["source"] == "yahoo"
     out = store.get("NIFTY", "FIVE_MINUTE")
     assert list(out["close"]) == [100.0] and out.attrs["source"] == "angel"
+
+
+def chunked(monkeypatch, answers):
+    """Angel answers one chunk per call: a list of rows, or None for a refused call."""
+    api, _ = wrapper(monkeypatch, failures=0)
+    monkeypatch.setattr("app.api.smart_api_wrapper.time.sleep", lambda s: None)
+    queue = list(answers)
+
+    def get_candles(params):
+        a = queue.pop(0) if queue else None
+        return {"status": False, "message": "rate limit"} if a is None else {"status": True, "data": a}
+
+    api.smart_api = SimpleNamespace(getCandleData=get_candles)
+    return api
+
+
+def day_row(day):
+    return [[f"{day}T10:00:00+05:30", 1, 2, 0.5, 1.5, 0]]
+
+
+def test_a_refused_chunk_is_asked_again(monkeypatch):
+    api = chunked(monkeypatch, [day_row("2026-12-09"), None, day_row("2026-09-01")])
+    df = api.get_historical_data("NIFTY", "NSE", "FIVE_MINUTE", days=200)
+    assert len(df) == 2 and not df.attrs.get("truncated")
+
+
+def test_a_lost_chunk_never_leaves_a_hole_and_is_reported(monkeypatch):
+    api = chunked(monkeypatch, [day_row("2026-12-09"), None, None, None, day_row("2026-06-01")])
+    df = api.get_historical_data("NIFTY", "NSE", "FIVE_MINUTE", days=300)
+    assert [str(d.date()) for d in df.index] == ["2026-12-09"]
+    assert df.attrs["truncated"] and df.attrs["source"] == "angel"
+
+
+def test_a_backtest_says_when_its_history_is_short_or_delayed():
+    short = frame([("2026-12-09 10:00", 1.0)], "angel")
+    short.attrs["truncated"] = True
+    assert "09-Dec-2026" in history_warning(short)
+    assert "Yahoo" in history_warning(frame([("2026-12-09 10:00", 1.0)], "yahoo"))
+    assert history_warning(frame([("2026-12-09 10:00", 1.0)], "angel")) is None

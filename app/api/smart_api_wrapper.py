@@ -325,14 +325,16 @@ class SmartAPIWrapper:
                 end = datetime.now()
                 remaining = days
                 chunk = MAX_DAYS.get(interval, 30)
+                truncated = False
                 while remaining > 0:
                     span = min(chunk, remaining)
                     start = end - timedelta(days=span)
-                    resp = self._call(self.smart_api.getCandleData, {
-                        "exchange": exchange, "symboltoken": token, "interval": interval,
-                        "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M"),
-                    }, retry_network=True)
-                    if resp and resp.get("status") and resp.get("data"):
+                    resp = self._candle_chunk(exchange, token, interval, start, end)
+                    if resp is None:
+                        truncated = True  # keep the newest unbroken stretch: never leave a hole in the middle
+                        logger.warning(f"{symbol}: candles before {end:%d-%b-%Y} did not arrive; history is shorter than asked")
+                        break
+                    if resp.get("data"):
                         frames.append(pd.DataFrame(resp["data"], columns=["timestamp", "open", "high", "low", "close", "volume"]))
                     remaining -= span
                     end = start
@@ -348,6 +350,7 @@ class SmartAPIWrapper:
                         df[c] = pd.to_numeric(df[c], errors="coerce")
                     df = df.dropna(subset=["close"])
                     df.attrs["source"] = "angel"
+                    df.attrs["truncated"] = truncated
                     return df
             except Exception as e:
                 logger.warning(f"getCandleData failed for {symbol}: {e}")
@@ -356,6 +359,22 @@ class SmartAPIWrapper:
         df = self._yf_fallback(symbol, interval, days)
         df.attrs["source"] = "yahoo"  # delayed and priced differently: callers must not treat it as live
         return df
+
+    def _candle_chunk(self, exchange, token, interval, start, end, tries=3):
+        """One chunk of history. None means it could not be fetched (not that there is none)."""
+        params = {"exchange": exchange, "symboltoken": token, "interval": interval,
+                  "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")}
+        for attempt in range(tries):
+            try:
+                resp = self._call(self.smart_api.getCandleData, params, retry_network=True)
+            except Exception as e:  # network retries are already used up inside _call
+                logger.warning(f"candle chunk failed: {type(e).__name__}")
+                return None
+            if resp and resp.get("status"):
+                return resp
+            if attempt < tries - 1:
+                time.sleep(1.5 * (attempt + 1))  # usually Angel's rate limit
+        return None
 
     def get_candles_token(self, exchange, token, interval, start, end):
         """Raw candles for any token (e.g. an option contract) between two datetimes. Naive-IST index."""

@@ -9,6 +9,7 @@ from datetime import timedelta, time as dtime
 
 import pandas as pd
 
+from app.analysis.structure import timeframe_views
 from app.utils import clock
 
 
@@ -209,5 +210,6 @@ def decode(symbol, frame, price, result, option_ctx, settings, market_open, exch
     return dict(symbol=symbol, price=round(price, 2), change=None if change is None else round(change, 2),
                 change_pct=None if change is None else round(100 * change / float(pc), 2),
                 candle_time=pd.Timestamp(frame.index[-1]).strftime("%H:%M"), updated=now.strftime("%H:%M:%S"),
-                headline=headline, bias=bias, factors=factors, candle=_candle(r, prev), levels=levels,
+                headline=headline, bias=bias, factors=factors,
+                structure=timeframe_views(frame, frame.attrs.get("bar_minutes", 5)), candle=_candle(r, prev), levels=levels,
                 story=_story(frame, price, pc), action=action, scenarios=_scenarios(frame, price, levels, action["next_check"] is not None))

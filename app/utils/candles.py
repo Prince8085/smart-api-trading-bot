@@ -16,6 +16,15 @@ def closed_bars(df, bar_minutes):
     return df[df.index + pd.Timedelta(minutes=bar_minutes) <= pd.Timestamp(clock.now())]
 
 
+def history_warning(df):
+    """What the user must know before trusting a result computed on these candles."""
+    if df.attrs.get("source") == "yahoo":
+        return "Angel One se data nahi aaya: ye nateeja delayed Yahoo data par hai."
+    if df.attrs.get("truncated"):
+        return f"Poora data nahi aaya: nateeja sirf {df.index[0]:%d-%b-%Y} se aage ka hai. Dobara chala kar dekho."
+    return None
+
+
 class CandleStore:
     """
     Keeps chart history in memory so the chart does not re-download weeks of candles

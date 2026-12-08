@@ -1,5 +1,5 @@
 """
-Optional LLM layer over the chart decoder (Groq). It only explains the decoder's facts —
+Optional LLM layer over the chart decoder (NVIDIA NIM). It only explains the decoder's facts —
 it never places or decides trades. Only market numbers are sent, never account data.
 """
 import json
@@ -7,35 +7,70 @@ import logging
 import os
 import threading
 import time
+from types import SimpleNamespace
+
+import requests
 
 logger = logging.getLogger(__name__)
 
-SYSTEM = (
-    "Tum ek Indian intraday market commentator ho. Simple Hinglish (Roman script) mein jawab do. "
-    "Sirf diye gaye JSON facts use karo; koi number, news ya level khud se mat banao. "
-    "Trade ka faisla sirf 'action' field hai (bot ke tested rules). Usse alag buy/sell salah mat do; "
-    "verdict WAIT ya CLOSED ho to saaf bolo ki abhi trade nahi. Guarantee ya prediction mat do. "
-    "Chhota rakho: zyada se zyada 6 chhoti lines."
-)
+NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+# picked by testing on the decoder's own job (8-Dec-2026): both stayed on the bot's verdict in 12/12 calls
+MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"   # ~2-4 s
+FALLBACK = "nvidia/nemotron-3-ultra-550b-a55b"     # slower (up to ~25 s), used when the first one fails
+
+SYSTEM = """Tum ek Indian intraday chart samjhane wale assistant ho. Jawab simple Hinglish (sirf Roman script) mein do.
+
+Niyam:
+1. Sirf diye gaye JSON facts use karo. Koi number, news, level ya prediction khud se mat banao. Jo fact nahi hai, saaf bolo "ye data mere paas nahi hai".
+2. Trade ka faisla sirf "action" field hai (bot ke tested rules). action.verdict WAIT ya CLOSED ho to saaf likho ki abhi trade nahi. CALL ya PUT ho to wahi batao, saath mein action.why wala index stop aur target. Apni taraf se buy/sell salah mat do.
+3. Agar chart ke ishare aapas mein takra rahe hon (jaise trend upar par taakat kam, ya 5-min aur 1-hour ulte), to ye zaroor batao.
+4. Guarantee, pakka target ya "sure shot" jaisi baat kabhi mat karo, user maange tab bhi.
+5. Format, zyada se zyada 6 chhoti lines, bina markdown heading ke:
+Abhi: (kya ho raha hai)
+Structure: (trend ya range, facts mein ho to)
+Dhyan: (sabse paas ke levels ya takraav)
+Karna kya hai: (sirf action field ke hisaab se)"""
+
+
+class NimClient:
+    """The part of the OpenAI client interface we use, over plain requests."""
+
+    def __init__(self, api_key, post=requests.post, timeout=30):
+        self.api_key, self.post, self.timeout = api_key, post, timeout
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **body):
+        body["chat_template_kwargs"] = {"enable_thinking": False}  # thinking took 5-40 s per answer
+        r = self.post(NIM_URL, headers={"Authorization": f"Bearer {self.api_key}"}, json=body, timeout=self.timeout)
+        if r.status_code != 200:
+            err = RuntimeError(f"NIM HTTP {r.status_code}")
+            err.status_code = r.status_code
+            raise err
+        text = r.json()["choices"][0]["message"].get("content")
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+
+def _once(text):
+    """The model sometimes writes the same answer twice back to back."""
+    half = len(text) // 2
+    for cut in range(max(1, half - 3), half + 4):
+        if text[:cut].strip() == text[cut:].strip():
+            return text[:cut].strip()
+    return text
 
 
 class MarketAI:
-    def __init__(self, api_key=None, model=None, client=None, cache_seconds=60):
-        self.model = model or os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
+    def __init__(self, api_key=None, model=None, client=None, cache_seconds=60, fallback=None):
+        self.model = model or os.getenv("NVIDIA_MODEL") or MODEL
+        self.fallback = fallback or FALLBACK
         self.cache_seconds = cache_seconds
-        self.client = client
+        self.client = client or (NimClient(api_key) if api_key else None)
         self._cache = {}
         self._lock = threading.Lock()
-        if client is None and api_key:
-            try:
-                from groq import Groq
-                self.client = Groq(api_key=api_key, timeout=20, max_retries=1)
-            except Exception as e:
-                logger.warning(f"AI commentary disabled: {e}")
 
     def explain(self, facts, question=None):
         if self.client is None:
-            return dict(ok=False, error="AI band hai: .env mein GROQ_API_KEY daalo aur app restart karo.")
+            return dict(ok=False, error="AI band hai: .env mein NVIDIA_API_KEY daalo aur app restart karo.")
         question = (question or "").strip()[:300]
         key = (facts.get("symbol"), facts.get("candle_time"), (facts.get("action") or {}).get("verdict"), question)
         with self._lock:
@@ -43,19 +78,24 @@ class MarketAI:
         if hit and time.time() - hit[0] < self.cache_seconds:
             return dict(ok=True, text=hit[1])
         ask = question or "Abhi market mein kya ho raha hai, aur bot ke rule ke hisaab se kya karna hai?"
-        try:
-            resp = self.client.chat.completions.create(
-                model=self.model, temperature=0.2, max_tokens=500,
-                messages=[{"role": "system", "content": SYSTEM},
-                          {"role": "user", "content": f"Facts:\n{json.dumps(facts, default=str)}\n\nSawaal: {ask}"}])
-            text = (resp.choices[0].message.content or "").strip()
-        except Exception as e:
-            logger.warning(f"AI commentary failed: {type(e).__name__}")
-            if getattr(e, "status_code", None) == 401:
-                return dict(ok=False, error="Groq API key galat/expired hai. .env mein nayi GROQ_API_KEY daalo aur app restart karo.")
-            return dict(ok=False, error=f"AI jawab nahi de paya ({type(e).__name__}). Thodi der mein dobara try karo.")
+        messages = [{"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": f"Facts:\n{json.dumps(facts, default=str)}\n\nSawaal: {ask}"}]
+        text, failure = "", None
+        for model in dict.fromkeys((self.model, self.fallback)):
+            try:
+                resp = self.client.chat.completions.create(model=model, temperature=0.2, max_tokens=500, messages=messages)
+                text = _once((resp.choices[0].message.content or "").strip())
+            except Exception as e:
+                failure = e
+                code = getattr(e, "status_code", None)
+                logger.warning(f"AI commentary failed on {model}: {type(e).__name__} {code or ''}")
+                if code in (401, 403):  # same key for every model
+                    return dict(ok=False, error="NVIDIA API key galat/expired hai. .env mein nayi NVIDIA_API_KEY daalo aur app restart karo.")
+            if text:
+                break
         if not text:
-            return dict(ok=False, error="AI ne khaali jawab diya. Dobara try karo.")
+            reason = type(failure).__name__ if failure else "khaali jawab"
+            return dict(ok=False, error=f"AI jawab nahi de paya ({reason}). Thodi der mein dobara try karo.")
         with self._lock:
             if len(self._cache) > 100:
                 self._cache.clear()
