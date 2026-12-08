@@ -1,0 +1,61 @@
+/* Live chart + Market Decoder widget */
+.chart-wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+@media (max-width:1100px){.chart-wrap{grid-template-columns:minmax(0,1fr)}}
+.chart-wrap>*{min-width:0}
+
+.live-pill{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:99px;background:var(--ink);color:#fff;font-size:13px;font-weight:700}
+.live-pill i{width:8px;height:8px;border-radius:50%;background:#8590A0}
+.live-pill.on i{background:#3CCB8B;animation:pulse 1.4s infinite}
+.live-pill.slow i{background:#F2B544}
+.live-pill.off i{background:#F0645A}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(60,203,139,.7)}100%{box-shadow:0 0 0 9px rgba(60,203,139,0)}}
+
+.dk{--g:#3CCB8B;--r:#F0645A;--a:#F2B544;--m:#93A0B5;background:radial-gradient(120% 80% at 100% 0,#2A3560 0,#18202C 55%);color:#EAF0FA;border-radius:16px;padding:16px;font-size:13.5px;box-shadow:0 12px 30px rgba(24,32,44,.22)}
+.dk h3{font-size:11.5px;color:var(--m);font-weight:700;margin:16px 0 7px}
+.dk .up{color:var(--g)}.dk .down{color:var(--r)}.dk .flat{color:var(--a)}
+.dk-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.dk-title{font-weight:800;font-size:15px}
+.dk-time{color:var(--m);font-size:12px}
+.dk-price{display:flex;align-items:baseline;gap:10px;margin-top:8px}
+.dk-price b{font-size:34px;line-height:1;font-variation-settings:"wdth" 72;font-weight:800;transition:color .3s}
+.dk-headline{margin-top:6px;color:#C9D3E4}
+
+.meter{position:relative;height:12px;border-radius:99px;margin:10px 0 4px;background:linear-gradient(90deg,#F0645A,#7A4A55 30%,#3A4356 50%,#3F6B63 70%,#3CCB8B)}
+.meter i{position:absolute;top:-4px;width:6px;height:20px;border-radius:4px;background:#fff;box-shadow:0 0 10px #fff;transform:translateX(-50%);transition:left .6s}
+.meter-l{display:flex;justify-content:space-between;color:var(--m);font-size:11.5px}
+.meter-l b{color:#fff;font-size:13px}
+
+.act{border-radius:12px;padding:12px 14px;margin-top:14px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05)}
+.act.WAIT{border-color:rgba(242,181,68,.55);background:rgba(242,181,68,.1)}
+.act.CALL{border-color:var(--g);background:rgba(60,203,139,.14)}
+.act.PUT{border-color:var(--r);background:rgba(240,100,90,.14)}
+.act-t{font-weight:800;font-size:17px}
+.act.WAIT .act-t{color:var(--a)}.act.CALL .act-t{color:var(--g)}.act.PUT .act-t{color:var(--r)}
+.act ul{margin:6px 0 0;padding-left:17px;color:#D5DDEB}
+
+.story{margin:0;padding-left:17px}.story li{margin-bottom:3px}
+.chips-f{display:grid;gap:5px}
+.fx{display:grid;grid-template-columns:12px 104px 1fr;gap:6px;align-items:baseline}
+.fx s{text-decoration:none;font-size:10px}
+.fx em{font-style:normal;color:var(--m)}
+
+.ladder{display:grid;gap:2px}
+.lv{display:flex;justify-content:space-between;gap:8px;padding:3px 9px;border-radius:6px;background:rgba(255,255,255,.04)}
+.lv.resistance{border-left:3px solid var(--r)}.lv.support{border-left:3px solid var(--g)}
+.lv.now{background:#fff;color:#18202C;font-weight:800}
+
+.scn{border-left:3px solid var(--m);padding:3px 0 3px 10px;margin-bottom:7px}
+.scn.up{border-color:var(--g)}.scn.down{border-color:var(--r)}
+.scn b{display:block;color:#EAF0FA}.scn span{color:var(--m)}
+
+.ai-out{white-space:pre-wrap;background:rgba(255,255,255,.06);border-radius:10px;padding:10px 12px;margin-bottom:8px;min-height:20px}
+.ai-out.err{color:var(--a)}
+.ai-row{display:flex;gap:6px}
+.ai-row input{flex:1;min-width:0;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#fff;border-radius:8px;padding:8px 10px}
+.ai-row input::placeholder{color:var(--m)}
+.ai-row button{border:0;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;background:#6C7BFF;color:#fff}
+.ai-row button:disabled{opacity:.5}
+.dk-foot{margin-top:12px;color:var(--m);font-size:11.5px}
+
+@media (max-width:760px){.ai-row input{font-size:16px}.ai-row button{min-height:44px}.fx{grid-template-columns:12px 92px 1fr}}
+@media (prefers-reduced-motion:reduce){.live-pill.on i{animation:none}}

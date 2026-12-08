@@ -170,6 +170,7 @@ tr.best td{background:var(--up-bg)}
 .note-box{background:var(--sheet);border:1px solid var(--line);border-radius:var(--r-m);padding:12px 16px;margin-bottom:16px;font-size:13.5px;color:var(--ink2)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
+<link rel="stylesheet" href="/static/decoder.css">
 <link rel="stylesheet" href="/static/mobile.css">
 </head>
 <body>
@@ -285,8 +286,11 @@ tr.best td{background:var(--up-bg)}
         <button data-tf="THREE_MINUTE">3m</button><button data-tf="FIVE_MINUTE" class="sel">5m</button><button data-tf="FIFTEEN_MINUTE">15m</button>
       </div>
       <button class="btn ghost" id="c-reload">Refresh</button>
+      <span class="live-pill" id="c-live"><i></i><span>…</span></span>
       <span class="small muted" id="c-info"></span>
     </div>
+    <div class="chart-wrap">
+    <div>
     <div class="panel" style="padding:8px"><div id="chart"></div></div>
     <div class="legend">
       <span><i style="background:#3446B8"></i>EMA 9</span><span><i style="background:#B7791F"></i>EMA 21</span>
@@ -295,6 +299,24 @@ tr.best td{background:var(--up-bg)}
       <span><i style="background:#ef4444"></i>Buy-side liquidity</span><span><i style="background:#22c55e"></i>Sell-side liquidity</span>
       <span><i style="background:#111827"></i>Noise area (momentum entry when a half-hour candle closes outside it)</span>
       <span>Grey arrows = setup found but blocked by a filter</span>
+    </div>
+    </div>
+    <aside class="dk" aria-label="Market decoder">
+      <div class="dk-head"><span class="dk-title" id="dk-sym">Market decoder</span><span class="dk-time" id="dk-time"></span></div>
+      <div class="dk-price"><b id="dk-price">—</b><span id="dk-chg"></span></div>
+      <div class="dk-headline" id="dk-headline">Chart padh raha hoon…</div>
+      <div class="meter"><i id="dk-needle" style="left:50%"></i></div>
+      <div class="meter-l"><span>Mandi</span><b id="dk-mood">—</b><span>Tezi</span></div>
+      <div class="act" id="dk-act"></div>
+      <h3>Aaj market mein kya hua</h3><ul class="story" id="dk-story"></ul>
+      <h3>Kab kya karna hai</h3><div id="dk-scn"></div>
+      <h3>Chart ke ishare</h3><div class="chips-f" id="dk-factors"></div>
+      <h3>Level ladder</h3><div class="ladder" id="dk-ladder"></div>
+      <h3>AI se poochho</h3>
+      <div class="ai-out" id="ai-out"></div>
+      <form class="ai-row" id="ai-form"><input id="ai-q" placeholder="Jaise: support kahan hai?" maxlength="300" aria-label="AI se sawaal"><button id="ai-btn">AI se samjho</button></form>
+      <div class="dk-foot">Mood meter sirf chart ka haal batata hai. Trade ka faisla bot ke rules se hota hai. Ye guarantee ya financial advice nahi hai.</div>
+    </aside>
     </div>
   </section>
 
@@ -527,7 +549,7 @@ $$('#c-tf button').forEach(b=>b.onclick=()=>{chartTf=b.dataset.tf;$$('#c-tf butt
 $('#c-reload').onclick=()=>loadChart(); $('#oc-reload').onclick=()=>loadOC();
 
 /* ---------------- chart ---------------- */
-let chart, cSeries, e9, e21, vw, priceLines=[];
+let chart, cSeries, e9, e21, vw, priceLines=[], lastBar=null, chartKey='', chartBusy='';
 function ensureChart(){
   if(chart) return;
   chart = LightweightCharts.createChart($('#chart'), {autoSize:true, layout:{background:{color:'#fff'},textColor:'#4A5566',fontFamily:'Archivo'},
@@ -538,17 +560,36 @@ function ensureChart(){
   e21= chart.addLineSeries({color:'#B7791F',lineWidth:1,priceLineVisible:false,lastValueVisible:false});
   vw = chart.addLineSeries({color:'#8B5CF6',lineWidth:2,lineStyle:2,priceLineVisible:false,lastValueVisible:false});
 }
-async function loadChart(){
+async function loadChart(silent=false){
   if(!chartSym || typeof LightweightCharts==='undefined'){ $('#c-info').textContent='Chart library not loaded (needs internet).'; return; }
-  ensureChart(); $('#c-info').textContent='Loading…';
+  ensureChart();
+  const sym=chartSym, tf=chartTf, key=sym+tf;
+  if(chartBusy===key) return;
+  chartBusy=key;
+  if(!silent) $('#c-info').textContent='Loading…';
+  if(key!==chartKey) window.onChartLoaded && onChartLoaded(key);
   try{
-    const j = await api(`/api/chart/${chartSym}?interval=${chartTf}`);
+    const j = await api(`/api/chart/${sym}?interval=${tf}`);
+    if(sym!==chartSym || tf!==chartTf) return;
+    const fresh = key!==chartKey;
+    // keep the live candle if ticks have moved past what the history call returned
+    const tail = j.candles[j.candles.length-1];
+    const keep = !fresh && lastBar && lastBar.time>=tail.time ? lastBar : null;
     cSeries.setData(j.candles); e9.setData(j.ema9); e21.setData(j.ema21); vw.setData(j.vwap);
+    if(keep){ cSeries.update(keep); lastBar=keep; } else lastBar={...tail};
+    chartKey=key;
     cSeries.setMarkers(j.markers);
     priceLines.forEach(l=>cSeries.removePriceLine(l)); priceLines=[];
     j.levels.forEach(l=>priceLines.push(cSeries.createPriceLine({price:l.price,color:l.color,lineWidth:1,lineStyle:l.dashed?2:0,axisLabelVisible:true,title:l.name})));
-    $('#c-info').textContent = `${chartSym} · last ${Number(j.last_price).toLocaleString('en-IN')} · 15-min trend ${j.htf_bias}`;
+    // recent candles only, with empty space after them so level labels never cover the live candle
+    if(fresh){ const n=j.candles.length; chart.timeScale().setVisibleLogicalRange({from:n-80, to:n+20}); }
+    $('#c-info').textContent = j.source==='yahoo'
+      ? `⚠ Angel One candles nahi aaye — ye DELAYED Yahoo data hai, dobara try ho raha hai`
+      : `${sym} · 15-min trend ${j.htf_bias}`;
+    $('#c-info').style.color = j.source==='yahoo' ? 'var(--down)' : '';
+    window.onChartLoaded && onChartLoaded(key);
   }catch(e){ $('#c-info').textContent=e.message; }
+  finally{ if(chartBusy===key) chartBusy=''; }
 }
 
 /* ---------------- option chain ---------------- */
@@ -751,9 +792,10 @@ $('#bt-run').onclick=async()=>{
 /* ---------------- loop ---------------- */
 refresh().then(loadFullSignals);
 setInterval(refresh, 3000);
-setInterval(()=>{ if(currentView==='desk') loadFullSignals(); if(currentView==='chart') loadChart(); if(currentView==='agents') loadAgents(); }, 20000);
+setInterval(()=>{ if(currentView==='desk') loadFullSignals(); if(currentView==='chart') loadChart(true); if(currentView==='agents') loadAgents(); }, 20000);
 setInterval(()=>{ if(currentView==='scan') loadScanner(); }, 60000);
 </script>
+<script src="/static/decoder.js"></script>
 <script src="/static/mobile.js"></script>
 </body>
 </html>

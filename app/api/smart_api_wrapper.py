@@ -59,7 +59,8 @@ class SmartAPIWrapper:
         self.password = password
         self.totp_secret = totp_secret
         self.static_totp = totp
-        self.smart_api = SmartConnect(api_key=api_key) if api_key else None
+        # library default is 7 s; Angel's TLS handshake alone has been seen to take longer
+        self.smart_api = SmartConnect(api_key=api_key, timeout=12) if api_key else None
         self.session_token = None
         self.refresh_token = None
         self.feed_token = None
@@ -128,7 +129,7 @@ class SmartAPIWrapper:
                 time.sleep(gap - dt)
             self._last_call = time.time()
 
-    def _call(self, fn, *a, retries=3, **kw):
+    def _call(self, fn, *a, retries=3, retry_network=False, **kw):
         """Call a SmartConnect method with rate-limit + expired-session handling."""
         for attempt in range(retries):
             self._throttle()
@@ -138,6 +139,10 @@ class SmartAPIWrapper:
                 msg = str(e)
                 if "access rate" in msg.lower() or "too many" in msg.lower():
                     time.sleep(1.0 + attempt)
+                    continue
+                # only read-only calls ask for this: retrying an order could place it twice
+                if retry_network and attempt < retries - 1 and \
+                        isinstance(e, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
                     continue
                 raise
             if isinstance(resp, dict) and not resp.get("status"):
@@ -326,7 +331,7 @@ class SmartAPIWrapper:
                     resp = self._call(self.smart_api.getCandleData, {
                         "exchange": exchange, "symboltoken": token, "interval": interval,
                         "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M"),
-                    })
+                    }, retry_network=True)
                     if resp and resp.get("status") and resp.get("data"):
                         frames.append(pd.DataFrame(resp["data"], columns=["timestamp", "open", "high", "low", "close", "volume"]))
                     remaining -= span
@@ -341,12 +346,16 @@ class SmartAPIWrapper:
                     df = df[~df.index.duplicated(keep="last")]
                     for c in ["open", "high", "low", "close", "volume"]:
                         df[c] = pd.to_numeric(df[c], errors="coerce")
-                    return df.dropna(subset=["close"])
+                    df = df.dropna(subset=["close"])
+                    df.attrs["source"] = "angel"
+                    return df
             except Exception as e:
                 logger.warning(f"getCandleData failed for {symbol}: {e}")
         if self._route(symbol, exchange) != "NSE":
             return pd.DataFrame()  # no free fallback for MCX/BSE
-        return self._yf_fallback(symbol, interval, days)
+        df = self._yf_fallback(symbol, interval, days)
+        df.attrs["source"] = "yahoo"  # delayed and priced differently: callers must not treat it as live
+        return df
 
     def get_candles_token(self, exchange, token, interval, start, end):
         """Raw candles for any token (e.g. an option contract) between two datetimes. Naive-IST index."""

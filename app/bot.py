@@ -16,6 +16,7 @@ from app.agents.notifier import NotifierAgent
 from app.agents.recorder import OptionRecorderAgent
 from app.agents.scanner import ScannerAgent
 from app.utils import clock
+from app.utils.candles import closed_bars
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,7 @@ class TradingBot:
             res["symbol"] = symbol
             self.signals[symbol] = res
             return res
-        df = self.api.get_historical_data(symbol, "NSE", tf, days=days)
+        df = closed_bars(self.api.get_historical_data(symbol, "NSE", tf, days=days), bm)  # never judge a forming candle
         if df is None or df.empty:
             res = self.engine._hold("No candle data (check login / internet)")
             res["symbol"] = symbol
@@ -135,6 +136,10 @@ class TradingBot:
         allowed, why = self.pm.is_trading_allowed("MCX" if exch == "MCX" else "NSE")
         res = self.engine.evaluate(frame, option_ctx=oc, is_expiry_day=self.api.is_expiry_day(symbol),
                                    extra_blocks=[] if allowed else [why], exchange=exch)
+        if df.attrs.get("source") == "yahoo":
+            res["signal"] = "HOLD"
+            res["blocked_by"] = ["Angel One candles nahi aaye — delayed Yahoo data par trade nahi"] + \
+                list(res.get("blocked_by") or [])
         res["symbol"] = symbol
         res["exchange"] = exch
         res["spot"] = spot
