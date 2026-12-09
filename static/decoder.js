@@ -21,10 +21,10 @@
       else{
         setPill(j.streaming?'on':'slow', (j.streaming?'LIVE ':'LIVE (polling) ')+j.clock);
         paintPrice(j.price);
-        if(cSeries && lastBar && chartKey===sym+tf && j.bar_time>=lastBar.time){
-          lastBar = j.bar_time===lastBar.time
-            ? {time:lastBar.time, open:lastBar.open, high:Math.max(lastBar.high,j.price), low:Math.min(lastBar.low,j.price), close:j.price}
-            : {time:j.bar_time, open:j.price, high:j.price, low:j.price, close:j.price};
+        // the candle is the backend's (built from received websocket ticks by exchange time); the browser only draws it
+        if(window.updateLiveWatch) updateLiveWatch(j.live_watch||null);
+        if(!window.chartReplay && cSeries && lastBar && chartKey===sym+tf && j.candle && j.candle.time>=lastBar.time){
+          lastBar = j.candle;
           cSeries.update(lastBar);
         }
       }

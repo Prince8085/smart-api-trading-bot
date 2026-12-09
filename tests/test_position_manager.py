@@ -11,6 +11,7 @@ def pm_for(fake_api, settings, tmp_path, paper):
 
 def test_paper_round_trip_writes_journal(market_time, fake_api, settings, tmp_path):
     pm = pm_for(fake_api, settings, tmp_path, paper=True)
+    fake_api.set_quote("T1", 100.0)
     assert pm.open_position(make_plan())["status"] == "SUCCESS"
     assert not fake_api.calls, "paper mode must never call the broker"
     fake_api.ltp["T1"] = 185.0  # above SMART target 180

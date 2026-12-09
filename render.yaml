@@ -1,0 +1,46 @@
+# Render blueprint - PAPER trading only. Never switch this to live orders here:
+# Render has no fixed outbound IP, which Angel One needs for order placement.
+#
+# Free plan sleeps after 15 min without traffic and has NO persistent disk
+# (positions/settings reset on every restart). Two ways to handle it:
+#   free    -> ping https://<your-app>.onrender.com/healthz every 10 min from
+#              cron-job.org or UptimeRobot (both free) so it never sleeps.
+#   starter -> change `plan: free` to `plan: starter` (~$7/mo): never sleeps, no pinger
+#              needed, and you may uncomment the disk block to keep state across restarts.
+services:
+  - type: web
+    name: options-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # ONE worker only: the bot runs as background threads inside the process.
+    startCommand: gunicorn run:app --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: DATA_MODE
+        value: sim            # built-in simulator, runs 24x7. Use "live" + Angel keys below for real market data.
+      - key: PAPER_TRADING
+        value: "true"
+      - key: DASHBOARD_PASSWORD
+        sync: false           # you type this in the Render dashboard (6+ characters)
+      # Only for DATA_MODE=live (market data; paper orders stay virtual):
+      - key: API_KEY
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: CLIENT_CODE
+        sync: false
+      - key: PIN
+        sync: false
+      - key: TOTP_SECRET
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+    # Starter plan only:
+    # disk:
+    #   name: bot-state
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # ...and add env BOT_STATE_DIR=/var/data/state and BOT_DATA_DIR=/var/data/data

@@ -49,7 +49,8 @@ def _is_loopback(addr):
 def _host_ok(host):
     """Only 'localhost' or a literal IP — a foreign domain pointing at us is DNS rebinding."""
     name = urlsplit(f"//{host}").hostname or ""
-    if name == "localhost" or name in os.getenv("ALLOWED_HOSTS", "").split(","):
+    allowed = os.getenv("ALLOWED_HOSTS", "").split(",") + [os.getenv("RENDER_EXTERNAL_HOSTNAME", "")]
+    if name == "localhost" or (name and name in allowed):
         return True
     try:
         ipaddress.ip_address(name)
@@ -67,8 +68,14 @@ def protect(app):
     def page(msg="", code=200):
         return LOGIN_PAGE.replace("__MSG__", f"<p>{msg}</p>" if msg else ""), code
 
+    @app.route("/healthz")
+    def healthz():
+        return "ok", 200, {"Cache-Control": "no-store"}  # keep-alive / platform health check; reveals nothing
+
     @app.before_request
     def gate():
+        if request.path == "/healthz":
+            return None
         if not _host_ok(request.host):
             return jsonify(success=False, error="Unknown host name"), 403
         origin = request.headers.get("Origin")

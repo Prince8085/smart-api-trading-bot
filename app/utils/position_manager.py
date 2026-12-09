@@ -20,6 +20,7 @@ from collections import deque
 from datetime import datetime, time as dtime
 
 from app.utils import clock
+from app.utils.entry_quote import fresh_entry_quote
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +202,7 @@ class PositionManager:
             qty = int(trade["quantity"])
             entry = float(trade["option_ltp"])
             order_id = None
+            fill_info = {}
             if not self.paper_trading:
                 res = self.api.place_order(trade["tradingsymbol"], trade["symbol_token"], "BUY", qty, exchange=exch,
                                            product="CARRYFORWARD" if exch == "MCX" else "INTRADAY")
@@ -218,7 +220,24 @@ class PositionManager:
                 qty = fill["filled_qty"]
                 entry = fill["avg_price"] or entry
             else:
-                entry = round(entry * 1.003, 2)  # model slippage in paper mode
+                # paper fill = the contract's latest quote read NOW, never the price remembered from plan time
+                fq = fresh_entry_quote(self.api, trade)
+                if not fq["ok"]:
+                    self.event("warn", f"PAPER entry skipped: {fq['reason']}")
+                    return {"status": "REJECTED", "reason": fq["reason"], "code": fq["code"]}
+                plan_price = entry
+                sl_p, tgt_p = trade.get("premium_sl"), trade.get("premium_target")
+                if sl_p and fq["price"] <= float(sl_p):
+                    msg = f"{trade['tradingsymbol']}: price ₹{fq['price']:.2f} is already at/below the plan SL ₹{float(sl_p):.2f}"
+                    self.event("warn", f"PAPER entry skipped: {msg}")
+                    return {"status": "REJECTED", "reason": msg, "code": "price_beyond_plan_sl"}
+                if tgt_p and fq["price"] >= float(tgt_p):
+                    msg = f"{trade['tradingsymbol']}: price ₹{fq['price']:.2f} is already at/above the plan target ₹{float(tgt_p):.2f}"
+                    self.event("warn", f"PAPER entry skipped: {msg}")
+                    return {"status": "REJECTED", "reason": msg, "code": "price_beyond_plan_target"}
+                entry = round(fq["price"] * 1.003, 2)  # model slippage in paper mode
+                fill_info = dict(plan_option_ltp=plan_price, quote_price=fq["price"], quote_time=fq["quote_time"],
+                                 quote_age_s=fq["age_s"])
 
             r_unit = max(0.05, entry - float(trade["premium_sl"])) if trade.get("premium_sl") else entry * 0.2
             # SMART plans carry a repriced target (premium when spot hits target); fixed plans use R:R
@@ -239,11 +258,15 @@ class PositionManager:
                 setup=sig.get("setup") or ("manual" if manual else ""), score=sig.get("score"),
                 entry_time=clock.now().isoformat(timespec="seconds"), breakeven_done=False, partial_done=False,
                 booked_pnl=0.0, booked_value=0.0, order_id=order_id, paper=self.paper_trading, exit_pending=False,
+                **fill_info,
             )
             self.positions.append(pos)
             if not self.paper_trading and self.settings.get("broker_sl"):
                 self._place_broker_sl(pos)
             self._save()
+            if fill_info:
+                self.event("info", f"{pos['tradingsymbol']}: plan price ₹{fill_info['plan_option_ltp']:.2f}, fresh quote "
+                                   f"₹{fill_info['quote_price']:.2f} (feed {fill_info['quote_time']}, {fill_info['quote_age_s']}s old)")
             self.event("trade", f"{'PAPER' if self.paper_trading else 'LIVE'} BUY {pos['tradingsymbol']} x{qty} @ ₹{entry:.2f} | "
                                 f"SL ₹{pos['stop_loss']:.2f} | TGT ₹{pos['target_price']:.2f} | {pos['setup']}"
                                 + (" | broker SL ✓" if pos.get("sl_order_id") else ""))

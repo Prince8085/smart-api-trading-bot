@@ -1,6 +1,6 @@
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -33,7 +33,21 @@ class FakeAPI:
         self.ltp = {}
         self.calls = []
         self.orders = {}
+        self.quotes = {}
+        self.quote_calls = []
         self._n = 0
+
+    def set_quote(self, token, ltp, age_s=1, with_time=True):
+        """Latest exchange quote of a contract, `age_s` seconds old on the frozen bot clock."""
+        q = {"ltp": ltp}
+        if with_time:
+            q["exchFeedTime"] = (clock.now() - timedelta(seconds=age_s)).strftime("%d-%b-%Y %H:%M:%S")
+        self.quotes[str(token)] = q
+        self.ltp[str(token)] = ltp
+
+    def get_quote(self, exchange, token):
+        self.quote_calls.append((exchange, str(token)))
+        return self.quotes.get(str(token))
 
     def _oid(self, status, price=0.0, qty=0):
         self._n += 1

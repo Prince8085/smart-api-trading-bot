@@ -10,6 +10,7 @@
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <title>Options Desk — Multi-agent Bot</title>
 <script src="/static/lightweight-charts.js"></script>
+<script src="/static/chartx.js"></script>
 <style>
 @font-face{font-family:Archivo;src:url(/static/fonts/archivo.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
 :root{
@@ -171,6 +172,7 @@ tr.best td{background:var(--up-bg)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 <link rel="stylesheet" href="/static/decoder.css">
+<link rel="stylesheet" href="/static/guide.css">
 <link rel="stylesheet" href="/static/mobile.css">
 </head>
 <body>
@@ -291,15 +293,12 @@ tr.best td{background:var(--up-bg)}
     </div>
     <div class="chart-wrap">
     <div>
-    <div class="panel" style="padding:8px"><div id="chart"></div></div>
-    <div class="legend">
-      <span><i style="background:#3446B8"></i>EMA 9</span><span><i style="background:#B7791F"></i>EMA 21</span>
-      <span><i style="background:#8B5CF6"></i>VWAP</span><span><i style="background:#a855f7"></i>Prev-day high/low</span>
-      <span><i style="background:#0ea5e9"></i>Opening range</span><span><i style="background:#f59e0b"></i>Initial balance</span>
-      <span><i style="background:#ef4444"></i>Buy-side liquidity</span><span><i style="background:#22c55e"></i>Sell-side liquidity</span>
-      <span><i style="background:#111827"></i>Noise area (momentum entry when a half-hour candle closes outside it)</span>
-      <span>Grey arrows = setup found but blocked by a filter</span>
-    </div>
+    <div id="cx-lane" class="ln-card"></div>
+    <div id="cx-day" class="cx-day"></div>
+    <div id="cx-far" class="cx-far"></div>
+    <div class="panel cx-host" style="padding:8px"><div id="chart"></div><aside id="cx-panel" class="cx-panel" hidden></aside></div>
+    <div class="cx-bar"><select id="cx-session" class="cx-sel" aria-label="Session"></select><div id="cx-toggles" class="cx-toggles"></div></div>
+    <div id="cx-status" class="cx-status small muted"></div>
     </div>
     <aside class="dk" aria-label="Market decoder">
       <div class="dk-head"><span class="dk-title" id="dk-sym">Market decoder</span><span class="dk-time" id="dk-time"></span></div>
@@ -413,7 +412,7 @@ let ST=null;
 async function refresh(){
   try{ ST = await api('/api/status'); }catch(e){ $('#t-data').textContent='Server not reachable'; $('#d-data').className='dot off'; return; }
   const s=ST;
-  $('#t-data').textContent = s.simulation ? 'Simulation market' : (s.api_connected ? 'Angel One · '+(s.api_user||'') : 'Angel One not connected');
+  $('#t-data').textContent = s.simulation ? 'Simulation market' : (s.api_connected ? 'Angel One · '+String(s.api_user||'').split(' ').filter(Boolean).map(w=>w[0]+'•••').join(' ') : 'Angel One not connected');
   $('#d-data').className = 'dot ' + (s.simulation ? 'amber' : (s.api_connected ? 'on':'off'));
   if(!s.simulation && !s.api_connected && s.api_error) $('#t-data').title = s.api_error;
   $('#t-clock').textContent = matchMedia('(max-width:760px)').matches
@@ -570,18 +569,18 @@ async function loadChart(silent=false){
   if(!silent) $('#c-info').textContent='Loading…';
   if(key!==chartKey) window.onChartLoaded && onChartLoaded(key);
   try{
-    const j = await api(`/api/chart/${sym}?interval=${tf}`);
+    const cd = window.chartDate && chartDate();
+    const j = await api(`/api/chart/${sym}?interval=${tf}`+(cd?`&date=${cd}`:''));
     if(sym!==chartSym || tf!==chartTf) return;
     const fresh = key!==chartKey;
-    // keep the live candle if ticks have moved past what the history call returned
+    // the backend already merged its tick candle into the tail; only a strictly newer candle (a poll that landed
+    // while this response was in flight) is kept
     const tail = j.candles[j.candles.length-1];
-    const keep = !fresh && lastBar && lastBar.time>=tail.time ? lastBar : null;
+    const keep = !fresh && lastBar && lastBar.time>tail.time ? lastBar : null;
     cSeries.setData(j.candles); e9.setData(j.ema9); e21.setData(j.ema21); vw.setData(j.vwap);
     if(keep){ cSeries.update(keep); lastBar=keep; } else lastBar={...tail};
     chartKey=key;
-    cSeries.setMarkers(j.markers);
-    priceLines.forEach(l=>cSeries.removePriceLine(l)); priceLines=[];
-    j.levels.forEach(l=>priceLines.push(cSeries.createPriceLine({price:l.price,color:l.color,lineWidth:1,lineStyle:l.dashed?2:0,axisLabelVisible:true,title:l.name})));
+    window.applyChartExtras(j);
     // recent candles only, with empty space after them so level labels never cover the live candle
     if(fresh){ const n=j.candles.length; chart.timeScale().setVisibleLogicalRange({from:n-80, to:n+20}); }
     $('#c-info').textContent = j.source==='yahoo'
@@ -737,12 +736,20 @@ async function runPicker(){
   try{
     const s=(await api(`/api/strikes/${encodeURIComponent(sym)}?direction=${spDir}${cap?'&capital='+cap:''}`)).selection;
     $('#sp-info').textContent = s.spot ? `Spot ${Number(s.spot).toLocaleString('en-IN')} · stop ${s.sl_spot} · target ${s.target_spot} · expiry ${esc(s.expiry||'')}${s.rolled_from_expiry_day?' (rolled past 0-DTE)':''} · ${s.days_to_expiry} days left · holding ≈${s.hold_min} min` : '';
-    const row=(c,best)=>`<tr class="${best?'best':''}"><td><b>${esc(c.tradingsymbol)}</b>${best?' <span class="tag opt">BEST</span>':''}</td><td>${rs(c.entry,2)}</td><td>${c.iv}%</td><td>${c.delta}</td><td>${rs(c.prem_at_target,2)}</td><td class="up">+${c.pct_gain}%</td><td class="dn">−${c.pct_loss}%</td><td><b>${c.rr}R</b></td><td>${c.lots}</td><td>${rs(c.cost_per_lot)}</td><td>${rs(c.risk_per_lot)}</td><td>${c.spread_pct??'—'}%</td><td>${c.oi!=null?Number(c.oi).toLocaleString('en-IN'):'—'}</td></tr>`;
-    const head='<tr><th>Contract</th><th>Entry (ask)</th><th>IV</th><th>Delta</th><th>Premium at target</th><th>Gain</th><th>Loss at SL</th><th>Reward/Risk</th><th>Lots</th><th>Cost/lot</th><th>Risk/lot</th><th>Spread</th><th>OI</th></tr>';
-    $('#sp-out').innerHTML = (s.ok ? `<div class="verdict v-${spDir==='BUY_CE'?'ce':'pe'}"><div class="v-line"><b>${esc(s.best.tradingsymbol)}</b> — if spot reaches ${s.target_spot}, this option goes ${rs(s.best.entry,2)} → ${rs(s.best.prem_at_target,2)} (<b>+${s.best.pct_gain}%</b>); at the stop it loses ${s.best.pct_loss}%. That is <b>${s.best.rr}R</b>, the best of ${s.candidates.length} liquid strikes.</div></div>`
-        : `<div class="verdict v-wait"><div class="v-line"><b>No strike fits.</b> ${esc(s.reason||'')}</div><p class="small muted">Tip: try a higher capital above to see what would be picked, or lower “SMART: min open interest” in Settings for stock/MCX options.</p></div>`) +
+    const g=c=>`<span class="grade g-${c.grade}">${c.grade_text}</span>`;
+    const row=(c,best)=>`<tr class="${best?'best':''}"><td><b>${esc(c.tradingsymbol)}</b>${best?' <span class="tag opt">BEST</span>':''}<br>${g(c)}</td><td>${rs(c.entry,2)}</td><td>${c.iv}%</td><td>${c.delta}</td><td>${rs(c.prem_at_target,2)}</td><td class="up">+${c.pct_gain}%<br><span class="small muted">+${rs(c.profit_at_target_lot)}/lot</span></td><td class="dn">−${c.pct_loss}%<br><span class="small muted">−${rs(c.loss_at_stop_lot)}/lot</span></td><td><b>${c.rr}R</b></td><td>${c.lots}</td><td>${rs(c.cost_per_lot)}</td><td>${rs(c.risk_per_lot)}</td><td>${c.spread_pct??'—'}%</td><td>${c.oi!=null?Number(c.oi).toLocaleString('en-IN'):'—'}</td></tr>`;
+    const head='<tr><th>Contract</th><th>Entry (ask)</th><th>IV</th><th>Delta</th><th>Premium at target</th><th>Gain</th><th>Loss at SL</th><th title="'+esc(s.r_hint||'')+'">Reward/Risk ⓘ</th><th>Lots</th><th>Cost/lot</th><th>Risk/lot</th><th>Spread</th><th>OI</th></tr>';
+    const b=s.best;
+    const be=b?`Option tabhi profit me jaayega jab spot expiry tak <b>${Number(b.breakeven_spot).toLocaleString('en-IN')}</b> ${spDir==='BUY_CE'?'ke upar':'ke neeche'} jaaye (abhi se ${Math.abs(b.breakeven_move).toLocaleString('en-IN')} point ${spDir==='BUY_CE'?'upar':'neeche'}).`:'';
+    const warn=b&&b.warnings.length?`<ul class="sp-warn">${b.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:'';
+    const cmp=(s.compare||[]).length?`<div class="panel" style="margin-bottom:16px"><div class="panel-h"><h2>ATM vs OTM vs Best</h2></div><div class="tbl-wrap"><table><thead><tr><th>Kaun sa</th><th>Contract</th><th>Entry</th><th>Delta</th><th>Target par kamayi/lot</th><th>Stop par nuksaan/lot</th><th>R</th><th>Break-even spot</th><th>Grade</th></tr></thead><tbody>${s.compare.map(c=>{const r=c.row;return `<tr class="${c.label.startsWith('Best')?'best':''}"><td>${esc(c.label)}</td><td>${esc(r.tradingsymbol)}</td><td>${rs(r.entry,2)}</td><td>${r.delta}</td><td class="up">${rs(r.profit_at_target_lot)}</td><td class="dn">${rs(r.loss_at_stop_lot)}</td><td>${r.rr}R</td><td>${Number(r.breakeven_spot).toLocaleString('en-IN')}</td><td>${c.passed?g(r):'<span class="grade g-risky">Filter fail</span>'}${c.passed?'':'<div class="small muted" style="white-space:normal">'+esc(c.why||'')+'</div>'}</td></tr>`}).join('')}</tbody></table></div></div>`:'';
+    $('#sp-out').innerHTML = (s.ok ? `<div class="verdict v-${spDir==='BUY_CE'?'ce':'pe'}"><div class="v-line"><b>${esc(b.tradingsymbol)}</b> ${g(b)} — if spot reaches ${s.target_spot}, this option goes ${rs(b.entry,2)} → ${rs(b.prem_at_target,2)} (<b>+${b.pct_gain}%</b>); at the stop it loses ${b.pct_loss}%. That is <b>${b.rr}R</b>, the best of ${s.candidates.length} liquid strikes.</div>
+          <p class="sp-why">${esc(s.why_line)}</p><p class="sp-why">${be}</p>${warn}
+          <p class="small muted">${esc(s.r_hint)}</p><button class="btn ghost" id="sp-chart">Chart par SL/target dekho</button></div>`
+        : `<div class="verdict v-wait"><div class="v-line"><b>No strike fits.</b> ${esc(s.reason||'')}</div><p class="small muted">Tip: try a higher capital above to see what would be picked, or lower “SMART: min open interest” in Settings for stock/MCX options.</p></div>`) + cmp +
       `<div class="panel" style="margin-bottom:16px"><div class="panel-h"><h2>Ranked candidates</h2></div><div class="tbl-wrap"><table><thead>${head}</thead><tbody>${(s.candidates||[]).map((c,i)=>row(c,i===0)).join('')||'<tr><td colspan=13 class="muted">None passed the filters</td></tr>'}</tbody></table></div></div>` +
       `<div class="panel"><div class="panel-h"><h2>Rejected and why</h2></div><div class="tbl-wrap"><table><thead><tr><th>Contract</th><th>Entry</th><th>Delta</th><th>Gain at target</th><th>Reason</th></tr></thead><tbody>${(s.rejected||[]).map(c=>`<tr><td>${esc(c.tradingsymbol)}</td><td>${rs(c.entry??c.price,2)}</td><td>${c.delta??'—'}</td><td>${c.pct_gain!=null?c.pct_gain+'%':'—'}</td><td style="white-space:normal" class="small">${esc(c.why)}</td></tr>`).join('')}</tbody></table></div></div>`;
+    const cb=$('#sp-chart'); if(cb) cb.onclick=()=>{ window.pickerLines={symbol:sym,sl:s.sl_spot,tgt:s.target_spot,dir:spDir}; chartSym=sym; goTab('chart'); };
   }catch(e){ $('#sp-out').innerHTML=`<div class="panel empty">${esc(e.message)}</div>`; $('#sp-info').textContent=''; }
   $('#sp-run').disabled=false;
 }
@@ -798,6 +805,9 @@ setInterval(()=>{ if(currentView==='desk') loadFullSignals(); if(currentView==='
 setInterval(()=>{ if(currentView==='scan') loadScanner(); }, 60000);
 </script>
 <script src="/static/decoder.js"></script>
+<script src="/static/guide.js"></script>
+<script src="/static/sides.js"></script>
+<script src="/static/lane.js"></script>
 <script src="/static/mobile.js"></script>
 </body>
 </html>

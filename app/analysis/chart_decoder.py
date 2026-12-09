@@ -9,6 +9,7 @@ from datetime import timedelta, time as dtime
 
 import pandas as pd
 
+from app.analysis.chart_signals import merge_levels
 from app.analysis.structure import timeframe_views
 from app.utils import clock
 
@@ -115,8 +116,7 @@ def _levels(frame, price, oc, prev_close):
     if oc and oc.get("available"):
         raw += [("CE wall (OI)", oc.get("resistance_strike")), ("PE wall (OI)", oc.get("support_strike")),
                 ("Max pain", oc.get("max_pain"))]
-    rows = [dict(name=n, price=round(float(v), 2)) for n, v in raw if v is not None and v == v]
-    rows.sort(key=lambda x: -x["price"])
+    rows = merge_levels([dict(name=n, price=round(float(v), 2)) for n, v in raw if v is not None and v == v])
     for x in rows:
         x["kind"] = "resistance" if x["price"] > price else "support"
     return rows
@@ -190,8 +190,9 @@ def _scenarios(frame, price, levels, entry_open):
     return out
 
 
-def decode(symbol, frame, price, result, option_ctx, settings, market_open, exchange="NSE", official_close=None):
-    """frame = StrategyEngine.prepare() of CLOSED candles; price = latest traded price."""
+def decode(symbol, frame, price, result, option_ctx, settings, market_open, exchange="NSE", official_close=None, signals=None):
+    """frame = StrategyEngine.prepare() of CLOSED candles; price = latest traded price.
+    signals = the chart's calculated markers / swing / trigger numbers (chart_signals), handed over so nothing is guessed."""
     r, prev = frame.iloc[-1], frame.iloc[-2]
     price = float(price or r["close"])
     now = clock.now()
@@ -212,4 +213,5 @@ def decode(symbol, frame, price, result, option_ctx, settings, market_open, exch
                 candle_time=pd.Timestamp(frame.index[-1]).strftime("%H:%M"), updated=now.strftime("%H:%M:%S"),
                 headline=headline, bias=bias, factors=factors,
                 structure=timeframe_views(frame, frame.attrs.get("bar_minutes", 5)), candle=_candle(r, prev), levels=levels,
-                story=_story(frame, price, pc), action=action, scenarios=_scenarios(frame, price, levels, action["next_check"] is not None))
+                story=_story(frame, price, pc), action=action, scenarios=_scenarios(frame, price, levels, action["next_check"] is not None),
+                signals=signals)

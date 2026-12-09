@@ -104,6 +104,9 @@ class MarketDataAgent(Agent):
                 ltp = float(msg.get("last_traded_price", 0)) / div
                 if ex and ltp > 0:
                     api.push_ltp(ex, tok, ltp)
+                    candles = self.ctx.get("live_candles")
+                    if candles is not None:  # file the tick by its EXCHANGE time (late ticks go to their own candle)
+                        candles.add(ex, tok, ltp, msg.get("exchange_timestamp"))
                     self.ticks += 1
                     self.last_tick = time.time()
             except Exception:

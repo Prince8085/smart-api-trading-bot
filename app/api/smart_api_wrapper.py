@@ -21,6 +21,8 @@ import pandas as pd
 import pyotp
 import requests
 
+from app.utils import scan_timing
+
 logger = logging.getLogger(__name__)
 
 # --- silence SmartApi's internal logger which prints Authorization headers & API key ---
@@ -123,21 +125,32 @@ class SmartAPIWrapper:
 
     def _throttle(self, gap=0.4):
         # many agent threads share one Angel rate limit: space calls under a lock
+        waited_from = time.perf_counter()
         with self._rate_lock:
             dt = time.time() - self._last_call
             if dt < gap:
                 time.sleep(gap - dt)
             self._last_call = time.time()
+        scan_timing.add("throttle_wait_s", time.perf_counter() - waited_from)
 
     def _call(self, fn, *a, retries=3, retry_network=False, **kw):
         """Call a SmartConnect method with rate-limit + expired-session handling."""
         for attempt in range(retries):
             self._throttle()
+            scan_timing.add("rest_calls")
+            scan_timing.tally(getattr(fn, "__name__", "call"))
+            if attempt:
+                scan_timing.add("rest_call_retries")
+            began = time.perf_counter()
             try:
                 resp = fn(*a, **kw)
+                scan_timing.add("rest_s", time.perf_counter() - began)
             except Exception as e:
+                scan_timing.add("rest_s", time.perf_counter() - began)
                 msg = str(e)
                 if "access rate" in msg.lower() or "too many" in msg.lower():
+                    scan_timing.tally(getattr(fn, "__name__", "call") + ":RATE_LIMITED", rate_limited=True)
+                    scan_timing.add("rate_limit_sleep_s", 1.0 + attempt)
                     time.sleep(1.0 + attempt)
                     continue
                 # only read-only calls ask for this: retrying an order could place it twice
@@ -152,6 +165,8 @@ class SmartAPIWrapper:
                     self.login()
                     continue
             if isinstance(resp, (bytes, str)) and "access rate" in str(resp).lower():
+                scan_timing.tally(getattr(fn, "__name__", "call") + ":RATE_LIMITED", rate_limited=True)
+                scan_timing.add("rate_limit_sleep_s", 1.0 + attempt)
                 time.sleep(1.0 + attempt)
                 continue
             return resp
@@ -365,6 +380,7 @@ class SmartAPIWrapper:
         params = {"exchange": exchange, "symboltoken": token, "interval": interval,
                   "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")}
         for attempt in range(tries):
+            scan_timing.add("history_requests")
             try:
                 resp = self._call(self.smart_api.getCandleData, params, retry_network=True)
             except Exception as e:  # network retries are already used up inside _call
@@ -373,6 +389,8 @@ class SmartAPIWrapper:
             if resp and resp.get("status"):
                 return resp
             if attempt < tries - 1:
+                scan_timing.add("history_retries")
+                scan_timing.add("history_retry_sleep_s", 1.5 * (attempt + 1))
                 time.sleep(1.5 * (attempt + 1))  # usually Angel's rate limit
         return None
 

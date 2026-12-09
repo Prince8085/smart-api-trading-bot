@@ -1,3 +1,4 @@
+import json
 import logging
 import math
 import os
@@ -7,12 +8,18 @@ import numpy as np
 import pandas as pd
 from flask import jsonify, render_template, request
 
-from app.analysis.chart_decoder import decode
+from app.analysis.chart_decoder import decode, next_check_time
 from app.backtest.backtester import Backtester
 from app.config.settings import Settings
 from app.models.market_ai import MarketAI
-from app.utils import clock
+from app.utils import clock, scan_timing
 from app.utils.candles import BAR_MIN, CandleStore, closed_bars, history_warning
+from app.analysis.chart_signals import (_public_pair, live_watch, no_confirm_text, session_events, swing_pair, triggers,
+                                        verify_no_lookahead)
+from app.agents.strike_compare import compare
+from app.agents.strike_explain import explain_selection
+from app.analysis.signal_trace import SignalTrace
+from app.utils.live_candles import merge_bar
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +81,7 @@ def register(app):
             running=bot.running, auto_trade=S.get("auto_trade"), paper_trading=pm.paper_trading,
             clock=now.strftime("%a %d %b %H:%M:%S"), market_open=mo,
             mcx_open=now.weekday() < 5 and dtime(9, 0) <= now.time() <= dtime(23, 30),
-            last_scan=bot.last_scan, bot_error=bot.last_error,
+            last_scan=bot.last_scan, bot_error=bot.last_error, scan_timing=bot.last_scan_timing, rest_by_thread=scan_timing.tally_snapshot(),
             watchlist=S.get("watchlist"), signals=sigs, summary=pm.summary(), min_score=S.get("min_score"),
             agents=[{k: a.get(k) for k in ("name", "running", "last_ms", "avg_ms", "errors", "note")} for a in bot.agents_status()],
         ))
@@ -116,7 +123,49 @@ def register(app):
         sig = bot.signals.get(symbol) or {}
         use = sig if sig.get("candidate_direction") == direction else None
         cap = request.args.get("capital")
-        return ok(selection=fo.selector.select(symbol, direction, use, capital=float(cap) if cap else None))
+        sel = fo.selector.select(symbol, direction, use, capital=float(cap) if cap else None)
+        return ok(selection=explain_selection(sel, direction))
+
+    compare_cache = {}
+
+    @app.route("/api/strike_compare/<symbol>")
+    def strike_compare(symbol):
+        """Best CALL and best PUT side by side, decoded against the option chain, with a hold-and-exit plan per side."""
+        symbol = symbol.upper()
+        cap = request.args.get("capital")
+        key = (symbol, cap)
+        try:
+            hit = compare_cache.get(key)
+            if hit and (clock.now() - hit[0]).total_seconds() < 10:
+                return ok(**hit[1])
+            sig = bot.signals.get(symbol) or {}
+            sels = {}
+            for d in ("BUY_CE", "BUY_PE"):
+                use = sig if sig.get("candidate_direction") == d else None
+                sels[d] = explain_selection(fo.selector.select(symbol, d, use, capital=float(cap) if cap else None), d)
+            spot = sels["BUY_CE"].get("spot") or sels["BUY_PE"].get("spot")
+            if not spot:
+                return err("Spot price nahi mila", 503)
+            chain = oc.analyze(symbol, spot=spot)
+            htf, gap = "NEUTRAL", None
+            try:
+                _, closed = chart_frames(symbol, S.get("timeframe"))
+                htf = str(closed["htf_bias"].iloc[-1])
+                vw = float(closed["vwap"].iloc[-1])
+                gap = round(spot - vw, 2) if vw == vw else None
+            except Exception:
+                logger.exception("compare trend error")
+            basis = "bot ka strategy plan" if any(sig.get("candidate_direction") == d for d in ("BUY_CE", "BUY_PE")) else "manual andaza: 0.4% stop (koi strategy setup nahi)"
+            data = compare(sels["BUY_CE"], sels["BUY_PE"], chain, htf, gap, clock.now(), S.get("square_off_time"),
+                           strategy_now=dict(signal=sig.get("signal"), blocked=(sig.get("blocked_by") or [])[:2]))
+            ee = S.get("entry_end")
+            data.update(symbol=symbol, basis=basis, at=clock.now().strftime("%H:%M:%S"),
+                        entry_window=dict(end=ee, open=clock.now().time() <= dtime(*map(int, ee.split(":")))))
+            compare_cache[key] = (clock.now(), data)
+            return ok(**data)
+        except Exception as e:
+            logger.exception("strike compare error")
+            return err(str(e), 500)
 
     @app.route("/api/watchlist", methods=["POST"])
     def watchlist():
@@ -225,24 +274,74 @@ def register(app):
         except Exception:
             pass
 
-    def setup_markers(symbol, tf, closed):
-        key = (symbol, tf, str(closed.index[-1]), S.get("min_score"), ",".join(S.get("strategies_enabled") or []))
-        if key in marker_cache:
-            return marker_cache[key]
-        markers = []
-        for i in range(max(30, len(closed) - 220), len(closed)):
-            r = engine.evaluate(closed, i)
-            if r.get("setup") and r["score"] >= S.get("min_score") - 10:
-                up = r["direction"] == "BUY_CE"
-                traded = r["signal"] != "HOLD"
-                markers.append(dict(time=to_ts(closed.index[i]), position="belowBar" if up else "aboveBar",
-                                    color=("#16a34a" if up else "#dc2626") if traded else "#9ca3af",
-                                    shape="arrowUp" if up else "arrowDown",
-                                    text=f"{'CE' if up else 'PE'} {r['score']}" + ("" if traded else " ✕")))
-        if len(marker_cache) > 50:
-            marker_cache.clear()
-        marker_cache[key] = markers
-        return markers
+    trace = SignalTrace()
+    event_cache = {}
+    frame_cache = {}   # (symbol, interval) -> prepared frame incl. the forming candle, for the 1-second live watch
+    SIGNAL_DEFAULTS = dict(ema=True, vwap=True, prevday=True, orange=True, trigger=True, fib=True, trade=True,
+                           ib=False, noise=False, liquidity=False, fib_extra=False, watch_past=False)
+
+    def expiry_for(symbol):
+        today = clock.now().date()
+
+        def f(date):
+            if date == today:
+                try:
+                    return bool(api.is_expiry_day(symbol))
+                except Exception:
+                    return False
+            return date.weekday() == 1  # past days: the recorded expiry flag is not available, Tuesday is assumed
+        return f
+
+    def events_between(symbol, tf, closed, start_i, end_i, exch):
+        key = (symbol, tf, str(closed.index[start_i]), str(closed.index[end_i]), S.get("min_score"),
+               ",".join(S.get("strategies_enabled") or []), S.get("expiry_day_mode"), S.get("timeframe"))
+        if key not in event_cache:
+            if len(event_cache) > 60:
+                event_cache.clear()
+            event_cache[key] = session_events(engine, S, closed, start_i, end_i, expiry_for(symbol), exch)
+        return event_cache[key]
+
+    def with_recorded(symbol, events):
+        out = []
+        for e in events:
+            e = dict(e)
+            if e["kind"] == "confirmed":
+                e["recorded"] = trace.lookup(symbol, e["bar_time"])
+            out.append(e)
+        return out
+
+    def to_markers(events):
+        ms = []
+        for e in events:
+            if e["kind"] == "confirmed":
+                call = e["side"] == "CALL"
+                ms.append(dict(time=e["ts"], position="belowBar" if call else "aboveBar", color="#16a34a" if call else "#dc2626",
+                               shape="arrowUp" if call else "arrowDown", text="CALL" if call else "PUT", id=e["id"], kind="confirmed"))
+            else:
+                hh, mm = (e.get("bar_close") or "00:00").split(":")[:2]
+                if int(mm) % 30 or int(hh) < 10:
+                    continue   # the strategy only judges HH:00/HH:30 closes from 10:00; a dot elsewhere explains nothing
+                up = e["side"] == "UP"
+                ms.append(dict(time=e["ts"], position="aboveBar" if up else "belowBar", color="#98A2B3", shape="circle",
+                               text="", id=e["id"], kind="watch_rejected"))
+        return ms
+
+    rest_tail = {}   # (symbol, interval) -> forming candle exactly as the exchange's REST history last reported it
+    STALE_TICK_S = 15
+
+    def tick_bar(symbol, bm):
+        """(candle built on the backend from received ticks, newest tick) — or (None, None) if the feed is not fresh."""
+        try:
+            ex, tok = api.price_ref(symbol)
+        except Exception:
+            return None, None
+        newest = bot.live_candles.latest_tick(ex, tok)
+        if newest is None or (clock.now() - newest[0]).total_seconds() > STALE_TICK_S:
+            return None, newest
+        return bot.live_candles.bar(ex, tok, bm), newest
+
+    def candle_dict(start, bar):
+        return dict(time=to_ts(start), open=bar["open"], high=bar["high"], low=bar["low"], close=bar["close"])
 
     def chart_frames(symbol, tf):
         """(frame with the forming candle for drawing, frame of closed candles for judging)."""
@@ -256,45 +355,132 @@ def register(app):
                 frame.attrs["source"] = df.attrs.get("source")
         return full, closed
 
+    def day_levels(row, closed_px, pools, sig, today):
+        out = []
+        for name, col, color, group in (("PDH", "pdh", "#a855f7", "prevday"), ("PDL", "pdl", "#a855f7", "prevday"),
+                                        ("ORH", "orh", "#0ea5e9", "orange"), ("ORL", "orl", "#0ea5e9", "orange"),
+                                        ("IBH", "ibh", "#f59e0b", "ib"), ("IBL", "ibl", "#f59e0b", "ib"),
+                                        ("Noise top", "noise_ub", "#111827", "noise"), ("Noise bottom", "noise_lb", "#111827", "noise")):
+            v = row.get(col)
+            if v is not None and v == v:
+                out.append(dict(name=name, price=float(v), color=color, group=group))
+        up_t, dn_t = triggers(row)
+        if up_t is not None:
+            out.append(dict(name="CALL trigger", price=up_t, color="#16a34a", group="trigger", dashed=True))
+            out.append(dict(name="PUT trigger", price=dn_t, color="#dc2626", group="trigger", dashed=True))
+        pools_hi, pools_lo = pools
+        for nm, lvl, _, _ in sorted(pools_hi, key=lambda p: p[1])[:3]:
+            if lvl > closed_px:
+                out.append(dict(name="BSL", price=lvl, color="#ef4444", dashed=True, group="liquidity"))
+        for nm, lvl, _, _ in sorted(pools_lo, key=lambda p: -p[1])[:3]:
+            if lvl < closed_px:
+                out.append(dict(name="SSL", price=lvl, color="#22c55e", dashed=True, group="liquidity"))
+        if today and sig.get("sl_spot") and sig.get("candidate_direction"):
+            out.append(dict(name="Setup SL", price=sig["sl_spot"], color="#f43f5e", group="trade"))
+            out.append(dict(name="Setup TGT", price=sig.get("target_spot"), color="#10b981", group="trade"))
+        return out
+
+    def session_signals(symbol, tf, closed, fr, candle=None):
+        """Calculated markers, swing, triggers and live watch for today's session (shared by chart and decoder)."""
+        exch = exchange_of(symbol)
+        today = closed.index[-1].date()
+        idx = [k for k, t in enumerate(closed.index) if t.date() == today]
+        evs = with_recorded(symbol, events_between(symbol, tf, closed, idx[0], idx[-1], exch)) if idx else []
+        pair = swing_pair(closed, len(closed) - 1)
+        up_t, dn_t = triggers(closed.iloc[-1])
+        lw = live_watch(fr, candle) if (fr is not None and session_open(exch)) else None
+        return dict(date=str(today), events=evs, live_watch=lw, swing=_public_pair(pair), trigger_call=up_t, trigger_put=dn_t,
+                    confirmed=[e for e in evs if e["kind"] == "confirmed"],
+                    no_confirm=no_confirm_text(evs, "Aaj ke session"))
+
     @app.route("/api/chart/<symbol>")
     def chart(symbol):
         symbol = symbol.upper()
         tf = request.args.get("interval") or S.get("timeframe")
+        date = request.args.get("date") or None
         try:
             fr, closed = chart_frames(symbol, tf)
             if fr is None or closed is None:
                 return err(f"Not enough candles for {symbol}", 404)
             watch_ticks(symbol)
-            view = fr.iloc[-min(len(fr), 220):]
+            exch = exchange_of(symbol)
+            bm = BAR_MIN.get(tf, 5)
+            today = closed.index[-1].date()
+            dates = sorted({t.date() for t in closed.index}, reverse=True)[:12]
+            replay = bool(date) and date != str(today)
+            if replay:
+                day = pd.Timestamp(date).date()
+                view = fr[fr["date"] == day]
+                pos = [k for k, t in enumerate(closed.index) if t.date() == day]
+                if view.empty or not pos:
+                    return err(f"{date} ka session data me nahi hai", 404)
+                start_i, end_i = pos[0], pos[-1]
+            else:
+                view = fr.iloc[-min(len(fr), 220):]
+                end_i = len(closed) - 1
+                start_i = max(30, len(closed) - len(view) - 1)
             candles = [dict(time=to_ts(t), open=r.open, high=r.high, low=r.low, close=r.close) for t, r in view.iterrows()]
             line = lambda col: [dict(time=to_ts(t), value=float(v)) for t, v in view[col].items() if v == v]
+            if not replay:
+                rest_tail[(symbol, tf)] = dict(candles[-1])
+                frame_cache[(symbol, tf)] = fr
+                live_bar, _ = tick_bar(symbol, bm) if session_open(exch) else (None, None)
+                if live_bar is not None:  # the forming candle comes from received ticks, merged with the exchange's own candle
+                    lt = to_ts(live_bar["start"])
+                    if lt == candles[-1]["time"]:
+                        candles[-1].update(merge_bar(candles[-1], live_bar))
+                    elif lt > candles[-1]["time"]:
+                        candles.append(candle_dict(live_bar["start"], live_bar))
             first = candles[0]["time"]
-            markers = [m for m in setup_markers(symbol, tf, closed) if m["time"] >= first]
-            last = closed.iloc[-1]
-            pools_hi, pools_lo = engine.liquidity_pools(closed, len(closed) - 1)
-            levels = []
-            for name, col, color in (("PDH", "pdh", "#a855f7"), ("PDL", "pdl", "#a855f7"), ("ORH", "orh", "#0ea5e9"),
-                                     ("ORL", "orl", "#0ea5e9"), ("IBH", "ibh", "#f59e0b"), ("IBL", "ibl", "#f59e0b"),
-                                     ("Noise top", "noise_ub", "#111827"), ("Noise bottom", "noise_lb", "#111827")):
-                v = last.get(col)
-                if v is not None and v == v:
-                    levels.append(dict(name=name, price=float(v), color=color))
-            px = float(fr["close"].iloc[-1])
-            for nm, lvl, _, _ in sorted(pools_hi, key=lambda p: p[1])[:3]:
-                if lvl > px:
-                    levels.append(dict(name="BSL", price=lvl, color="#ef4444", dashed=True))
-            for nm, lvl, _, _ in sorted(pools_lo, key=lambda p: -p[1])[:3]:
-                if lvl < px:
-                    levels.append(dict(name="SSL", price=lvl, color="#22c55e", dashed=True))
+            events = [e for e in with_recorded(symbol, events_between(symbol, tf, closed, start_i, end_i, exch)) if e["ts"] >= first]
+            last = closed.iloc[end_i]
+            pools = engine.liquidity_pools(closed, end_i)
             sig = bot.signals.get(symbol) or {}
-            if sig.get("sl_spot") and sig.get("candidate_direction"):
-                levels.append(dict(name="Setup SL", price=sig["sl_spot"], color="#f43f5e"))
-                levels.append(dict(name="Setup TGT", price=sig.get("target_spot"), color="#10b981"))
+            levels = day_levels(last, float(closed["close"].iloc[end_i]) if replay else float(fr["close"].iloc[-1]), pools, sig, not replay)
+            pair = swing_pair(closed, end_i)
+            volume = float(view["volume"].sum()) if "volume" in view else 0.0
+            vwap_source = ("VWAP: din ka volume-weighted average" if volume > 0 else
+                           "VWAP: din ka typical-price average (index mein volume nahi hota, isliye barabar wazan)")
+            lw = None if replay or not session_open(exch) else live_watch(fr, candles[-1])
+            sd = pd.Timestamp(date).date() if replay else today
+            dv = view[[t.date() == sd for t in view.index]]
+            dv = dv if len(dv) else view
+            hi_i, lo_i = int(dv["high"].values.argmax()), int(dv["low"].values.argmin())
+            vwv = float(last["vwap"]) if "vwap" in last and last["vwap"] == last["vwap"] else None
+            daystat = dict(open=float(dv["open"].iloc[0]), high=float(dv["high"].max()), low=float(dv["low"].min()),
+                       last=float(candles[-1]["close"]), vwap=vwv,
+                       high_time=pd.Timestamp(dv.index[hi_i]).strftime("%H:%M"), low_time=pd.Timestamp(dv.index[lo_i]).strftime("%H:%M"))
+            rules = dict(skip_lunch=bool(S.get("skip_lunch")) and exch != "MCX", entry_end=None if exch == "MCX" else S.get("entry_end"))
             return ok(dict(symbol=symbol, interval=tf, candles=candles, ema9=line("ema9"), ema21=line("ema21"),
-                           vwap=line("vwap"), markers=markers, levels=levels, last_price=px,
-                           htf_bias=closed["htf_bias"].iloc[-1], source=fr.attrs.get("source")))
+                           vwap=line("vwap"), vwap_source=vwap_source, markers=to_markers(events), events=events, live_watch=lw,
+                           fib=_public_pair(pair), levels=levels, defaults=SIGNAL_DEFAULTS,
+                           sessions=[dict(date=str(d), label="Aaj (live)" if d == today else d.strftime("%d %b %Y")) for d in dates],
+                           session=date if replay else str(today), replay=replay, day=daystat, rules=rules,
+                           no_confirm=no_confirm_text(events, "Is session" if replay else "Aaj ke session"),
+                           last_price=float(fr["close"].iloc[-1]) if not replay else float(view["close"].iloc[-1]),
+                           htf_bias=closed["htf_bias"].iloc[end_i], source=fr.attrs.get("source")))
         except Exception as e:
             logger.exception("chart error")
+            return err(str(e), 500)
+
+    @app.route("/api/replay_check/<symbol>")
+    def replay_check(symbol):
+        """Re-run every marker of a session on candles up to its own close: a marker that moves would be repainting."""
+        symbol = symbol.upper()
+        tf = request.args.get("interval") or S.get("timeframe")
+        try:
+            raw = store.get(symbol, tf)
+            bm = BAR_MIN.get(tf, 5)
+            closed_raw = closed_bars(raw, bm)
+            fr, closed = chart_frames(symbol, tf)
+            day = pd.Timestamp(request.args.get("date") or closed.index[-1].date()).date()
+            pos = [k for k, t in enumerate(closed.index) if t.date() == day]
+            if not pos:
+                return err("session data me nahi hai", 404)
+            events = events_between(symbol, tf, closed, pos[0], pos[-1], exchange_of(symbol))
+            return ok(**verify_no_lookahead(engine, S, closed_raw, bm, events, expiry_for(symbol), exchange_of(symbol)), date=str(day))
+        except Exception as e:
+            logger.exception("replay check error")
             return err(str(e), 500)
 
     @app.route("/api/live/<symbol>")
@@ -306,7 +492,22 @@ def register(app):
         price = api.get_ltp(symbol, "NSE")
         now = clock.now()
         bar = pd.Timestamp(now).floor(f"{bm}min")
-        return ok(price=price, bar_time=to_ts(bar), clock=now.strftime("%H:%M:%S"),
+        tf = request.args.get("interval") or S.get("timeframe")
+        live_bar, newest = tick_bar(symbol, bm)
+        candle = None
+        if live_bar is not None:  # high / low / close are the backend's, built from received ticks by exchange time
+            candle = candle_dict(live_bar["start"], live_bar)
+            rest = rest_tail.get((symbol, tf))
+            if rest and rest["time"] == candle["time"]:
+                candle.update(merge_bar(rest, live_bar))
+            bar = live_bar["start"]
+        fr = frame_cache.get((symbol, tf))
+        lw = None
+        if candle is not None and fr is not None and to_ts(fr.index[-1]) == candle["time"] and session_open(exchange_of(symbol)):
+            lw = live_watch(fr, candle)
+        return ok(price=price, bar_time=to_ts(bar), clock=now.strftime("%H:%M:%S"), candle=candle, live_watch=lw,
+                  tick_time=newest[0].strftime("%H:%M:%S") if newest else None,
+                  tick_lag_s=round((now - newest[0]).total_seconds(), 1) if newest else None,
                   market_open=session_open(exchange_of(symbol)),
                   streaming=bool(getattr(bot.market_data, "connected", False)))
 
@@ -324,7 +525,7 @@ def register(app):
         return closes[key]
 
     def decoded(symbol, tf):
-        _, closed = chart_frames(symbol, tf)
+        fr, closed = chart_frames(symbol, tf)
         if closed is None:
             return None
         exch = exchange_of(symbol)
@@ -338,7 +539,16 @@ def register(app):
                                  extra_blocks=[] if allowed else [why], exchange=exch)
         if signal_frame.attrs.get("source") == "yahoo":
             result.update(signal="HOLD", blocked_by=["Angel One candles nahi aaye — delayed Yahoo data par trade nahi"])
-        return decode(symbol, closed, price, result, options, S, session_open(exch), exch, previous_close(symbol))
+        sg = session_signals(symbol, tf, closed, fr)
+        brief = lambda e: dict(kind=e["kind"], side=e["side"], candle=f"{e['bar_open']}-{e['bar_close']}", trigger=(e.get("trigger") or {}).get("level"),
+                               close=(e.get("trigger") or {}).get("close"), summary=e["summary"], reasons=e["reasons"][:3])
+        rejected = [e for e in sg["events"] if e["kind"] == "watch_rejected"]
+        signals = dict(calculated_by="strategy engine + chart_signals (no model involved)", trigger_call=sg["trigger_call"], trigger_put=sg["trigger_put"],
+                       swing=(sg["swing"] and dict(text=sg["swing"]["text"], levels={x["label"]: x["price"] for x in sg["swing"]["levels"] if x["default"]})),
+                       confirmed_setups=[brief(e) for e in sg["confirmed"]], rejected_watch_count=len(rejected),
+                       last_rejected_watches=[brief(e) for e in rejected[-3:]], live_watch=sg["live_watch"] and sg["live_watch"]["reasons"],
+                       no_confirm=sg["no_confirm"])
+        return decode(symbol, closed, price, result, options, S, session_open(exch), exch, previous_close(symbol), signals=signals)
 
     @app.route("/api/decode/<symbol>")
     def decode_chart(symbol):
@@ -363,6 +573,72 @@ def register(app):
             return err(f"Not enough candles for {symbol}", 404)
         res = ai.explain(facts, d.get("question"))
         return ok(text=res["text"]) if res["ok"] else err(res["error"], 503)
+
+    story_cache = {}
+
+    @app.route("/api/desk_story")
+    def desk_story():
+        """Plain numbers for the Desk card: where price is versus the strategy's own entry lines, and the next check time."""
+        out = []
+        for symbol in list(S.get("watchlist") or [])[:6]:
+            try:
+                hit = story_cache.get(symbol)
+                if hit and (clock.now() - hit[0]).total_seconds() < 12:
+                    out.append(hit[1])
+                    continue
+                tf = S.get("timeframe")
+                _, closed = chart_frames(symbol, tf)
+                if closed is None:
+                    continue
+                exch = exchange_of(symbol)
+                price = api.get_ltp(symbol, "NSE")
+                up_t, dn_t = triggers(closed.iloc[-1])
+                sig = bot.signals.get(symbol) or {}
+                nxt = next_check_time(clock.now(), S, exch) if session_open(exch) else None
+                row = dict(symbol=symbol, price=price, trigger_call=up_t, trigger_put=dn_t,
+                           to_call=None if (up_t is None or not price) else round(up_t - price, 1),
+                           to_put=None if (dn_t is None or not price) else round(price - dn_t, 1),
+                           htf_bias=str(closed["htf_bias"].iloc[-1]), next_check=nxt.strftime("%H:%M") if nxt else None,
+                           signal=sig.get("signal"), score=sig.get("score"), min_score=sig.get("min_score") or S.get("min_score"),
+                           blocked=(sig.get("blocked_by") or [])[:2], market_open=session_open(exch))
+                story_cache[symbol] = (clock.now(), row)
+                out.append(row)
+            except Exception:
+                logger.exception("desk story error")
+        return ok(symbols=out, strategy="noise_breakout" if "noise_breakout" in (S.get("strategies_enabled") or []) else ",".join(S.get("strategies_enabled") or []))
+
+    @app.route("/api/page_explain", methods=["POST"])
+    def page_explain():
+        """NVIDIA explains what a dashboard page is showing, from numbers the page sent. No account data, no new signals."""
+        d = request.json or {}
+        page = str(d.get("page") or "")[:30]
+        facts = d.get("facts")
+        raw = json.dumps(facts, default=str) if facts is not None else ""
+        if len(raw) > 7000:
+            return err("Facts bahut bade hain", 400)
+        res = ai.explain_page(page, facts, d.get("question"))
+        return ok(text=res["text"]) if res["ok"] else err(res["error"], 503)
+
+    @app.route("/api/marker_explain/<symbol>", methods=["POST"])
+    def marker_explain(symbol):
+        """NVIDIA explains ONE already-recorded marker. It gets the recorded numbers only and creates no signal."""
+        symbol = symbol.upper()
+        d = request.json or {}
+        tf = d.get("interval") or S.get("timeframe")
+        try:
+            fr, closed = chart_frames(symbol, tf)
+            day = pd.Timestamp(d.get("date") or closed.index[-1].date()).date()
+            pos = [k for k, t in enumerate(closed.index) if t.date() == day]
+            evs = with_recorded(symbol, events_between(symbol, tf, closed, pos[0], pos[-1], exchange_of(symbol))) if pos else []
+            ev = next((e for e in evs if e["id"] == d.get("id")), None)
+            if ev is None:
+                return err("Marker nahi mila", 404)
+            keep = ("kind", "side", "bar_open", "bar_close", "date", "ohlc", "trigger", "score", "min_score", "checks", "reasons", "swing", "recorded")
+            res = ai.explain_marker({k: ev.get(k) for k in keep})
+            return ok(text=res["text"]) if res["ok"] else err(res["error"], 503)
+        except Exception as e:
+            logger.exception("marker explain error")
+            return err(str(e), 500)
 
     # ------------------------------------------------------------------ trading
     @app.route("/api/preview_trade", methods=["POST"])

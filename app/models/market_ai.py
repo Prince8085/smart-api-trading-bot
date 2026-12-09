@@ -23,13 +23,34 @@ SYSTEM = """Tum ek Indian intraday chart samjhane wale assistant ho. Jawab simpl
 Niyam:
 1. Sirf diye gaye JSON facts use karo. Koi number, news, level ya prediction khud se mat banao. Jo fact nahi hai, saaf bolo "ye data mere paas nahi hai".
 2. Trade ka faisla sirf "action" field hai (bot ke tested rules). action.verdict WAIT ya CLOSED ho to saaf likho ki abhi trade nahi. CALL ya PUT ho to wahi batao, saath mein action.why wala index stop aur target. Apni taraf se buy/sell salah mat do.
-3. Agar chart ke ishare aapas mein takra rahe hon (jaise trend upar par taakat kam, ya 5-min aur 1-hour ulte), to ye zaroor batao.
-4. Guarantee, pakka target ya "sure shot" jaisi baat kabhi mat karo, user maange tab bhi.
-5. Format, zyada se zyada 6 chhoti lines, bina markdown heading ke:
+3. Facts mein "signals" field strategy aur chart ne CALCULATE kiya hai (trigger, swing, confirmed setups, watch). Tum unhe sirf samjhao; naya CALL/PUT signal, naya level ya naya trigger kabhi mat banao. "Watch" ka matlab sirf nazar rakho hai, confirm nahi. Jo time/value "Not recorded" ho use waise hi likho.
+4. Agar chart ke ishare aapas mein takra rahe hon (jaise trend upar par taakat kam, ya 5-min aur 1-hour ulte), to ye zaroor batao.
+5. Guarantee, pakka target ya "sure shot" jaisi baat kabhi mat karo, user maange tab bhi.
+6. Format, zyada se zyada 6 chhoti lines, bina markdown heading ke:
 Abhi: (kya ho raha hai)
 Structure: (trend ya range, facts mein ho to)
 Dhyan: (sabse paas ke levels ya takraav)
 Karna kya hai: (sirf action field ke hisaab se)"""
+
+
+MARKER_SYSTEM = """Tum ek chart marker ko samjhane wale assistant ho. Simple Hinglish (sirf Roman script).
+
+Niyam:
+1. Sirf diye gaye JSON mein jo recorded facts hain unhi ko samjhao: trigger level, kaun si condition pass/fail hui (numbers ke saath), candle band hone ka time, swing candle aur uske confirm hone ka time.
+2. Koi naya signal, naya level, target ya prediction mat banao. "Ab kharido/becho" mat bolo. Marker bot ki strategy ne diya hai, tum sirf wajah batate ho.
+3. Jis cheez ki value "Not recorded" ho use waise hi likho, andaza mat lagao.
+4. Watch ka matlab hai sirf nazar rakho, confirm nahi. Rejected watch mein bolo ki kyun confirm nahi hua.
+5. Zyada se zyada 5 chhoti lines, bina markdown heading ke."""
+
+
+PAGE_SYSTEM = """Tum ek options trading dashboard ke page ko samjhane wale assistant ho. Simple Hinglish (sirf Roman script).
+
+Niyam:
+1. Sirf diye gaye JSON facts se jawab do. Koi naya number, level, news ya prediction mat banao. Jo fact nahi hai, bolo "ye data mere paas nahi hai".
+2. Naya CALL/PUT signal, entry ya "ab kharido/becho" salah kabhi mat do. Bot ka faisla sirf uske rules (signal field) ka hai.
+3. Shabdon (PCR, delta, OI, R, drawdown...) ko ek chhoti line me aasan bhasha me samjhao.
+4. Guarantee ya "pakka profit" jaisi baat mat karo.
+5. Zyada se zyada 6 chhoti lines, bina markdown heading ke."""
 
 
 class NimClient:
@@ -67,6 +88,33 @@ class MarketAI:
         self.client = client or (NimClient(api_key) if api_key else None)
         self._cache = {}
         self._lock = threading.Lock()
+
+    def explain_page(self, page, facts, question=None):
+        """Explains what a dashboard page shows. Reads only the numbers the page sent; on demand, nothing waits for it."""
+        if self.client is None:
+            return dict(ok=False, error="AI band hai: .env mein NVIDIA_API_KEY daalo aur app restart karo.")
+        ask = (question or "").strip()[:300] or "Is page par abhi kya dikh raha hai? Aasan bhasha me samjhao."
+        content = f"Page: {page}" + chr(10) + "Facts:" + chr(10) + json.dumps(facts, default=str) + chr(10) * 2 + "Sawaal: " + ask
+        try:
+            resp = self.client.chat.completions.create(model=self.model, temperature=0.2, max_tokens=450,
+                                                       messages=[{"role": "system", "content": PAGE_SYSTEM}, {"role": "user", "content": content}])
+            text = _once((resp.choices[0].message.content or "").strip())
+        except Exception as e:
+            return dict(ok=False, error=f"AI jawab nahi de paya ({type(e).__name__}).")
+        return dict(ok=True, text=text) if text else dict(ok=False, error="AI ka jawab khaali aaya.")
+
+    def explain_marker(self, record):
+        """Explains one recorded marker. Reads only the record; never creates a signal. Called on demand, nothing waits for it."""
+        if self.client is None:
+            return dict(ok=False, error="AI band hai: .env mein NVIDIA_API_KEY daalo aur app restart karo.")
+        messages = [{"role": "system", "content": MARKER_SYSTEM},
+                    {"role": "user", "content": "Recorded facts:\n" + json.dumps(record, default=str) + "\n\nIs marker ko samjhao."}]
+        try:
+            resp = self.client.chat.completions.create(model=self.model, temperature=0.1, max_tokens=400, messages=messages)
+            text = _once((resp.choices[0].message.content or "").strip())
+        except Exception as e:
+            return dict(ok=False, error=f"AI jawab nahi de paya ({type(e).__name__}).")
+        return dict(ok=True, text=text) if text else dict(ok=False, error="AI ka jawab khaali aaya.")
 
     def explain(self, facts, question=None):
         if self.client is None:

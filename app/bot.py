@@ -9,14 +9,18 @@ Bot orchestrator — wires the specialist agents together.
   StrikeSelector   (on demand, inside SignalAgent) best option contract per ₹ risk
 """
 import logging
+import time
+
+import pandas as pd
 
 from app.agents.base import Agent, Bus
 from app.agents.market_data import MarketDataAgent
 from app.agents.notifier import NotifierAgent
 from app.agents.recorder import OptionRecorderAgent
 from app.agents.scanner import ScannerAgent
-from app.utils import clock
+from app.utils import clock, scan_timing
 from app.utils.candles import closed_bars
+from app.utils.live_candles import LiveCandles
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +81,8 @@ class TradingBot:
         self.frames = {}
         self._acted_bar = {}
         self.last_scan = None
+        self.scan_timing = {}
+        self.last_scan_timing = None
         self.last_error = None
         self.bus = Bus()
         import os
@@ -85,7 +91,9 @@ class TradingBot:
                                       label="SHADOW")
         self.shadow.capital_override = settings.get("shadow_capital")
         self._shadow_bar = {}
-        ctx = dict(api=api, settings=settings, pm=pm, shadow=self.shadow, bot=self, bus=self.bus, extra_ticks=set())
+        self.live_candles = LiveCandles()
+        ctx = dict(api=api, settings=settings, pm=pm, shadow=self.shadow, bot=self, bus=self.bus, extra_ticks=set(),
+                   live_candles=self.live_candles)
         self.ctx = ctx
         self.market_data = MarketDataAgent(ctx)
         self.signal_agent = SignalAgent(ctx)
@@ -110,8 +118,20 @@ class TradingBot:
 
     # ------------------------------------------------------------------
     def scan_symbol(self, symbol, with_options=True):
+        """Scan one symbol and keep a timing record of every stage (see app/utils/scan_timing.py)."""
+        scan_timing.begin(symbol.upper())
+        try:
+            return self._scan_symbol(symbol, with_options)
+        finally:
+            rec = scan_timing.end()
+            if rec:
+                rec["stages_s"] = scan_timing.stage_seconds(rec)
+                self.__dict__.setdefault("scan_timing", {})[symbol.upper()] = rec
+
+    def _scan_symbol(self, symbol, with_options=True):
         S = self.settings
         symbol = symbol.upper()
+        scan_timing.mark("start")
         tf = S.get("timeframe")
         bm = BAR_MIN.get(tf, 5)
         days = 30 if bm <= 5 else 45  # noise area needs 14+ previous days
@@ -122,7 +142,10 @@ class TradingBot:
             res["symbol"] = symbol
             self.signals[symbol] = res
             return res
-        df = closed_bars(self.api.get_historical_data(symbol, "NSE", tf, days=days), bm)  # never judge a forming candle
+        scan_timing.mark("history_fetch_start")
+        raw = self._history(symbol, tf, bm, days)
+        scan_timing.mark("history_fetch_end")
+        df = closed_bars(raw, bm)  # never judge a forming candle
         if df is None or df.empty:
             res = self.engine._hold("No candle data (check login / internet)")
             res["symbol"] = symbol
@@ -130,12 +153,16 @@ class TradingBot:
             return res
         frame = self.engine.prepare(df, bar_minutes=bm)
         self.frames[symbol] = frame
+        scan_timing.mark("frame_ready")
         spot = self.api.get_ltp(symbol, "NSE")
         has_opt = (ref or {}).get("has_options", True)
+        scan_timing.mark("option_chain_fetch_start")
         oc = self.oc.analyze(symbol, spot=spot) if with_options and has_opt else None
+        scan_timing.mark("option_chain_fetch_end")
         allowed, why = self.pm.is_trading_allowed("MCX" if exch == "MCX" else "NSE")
         res = self.engine.evaluate(frame, option_ctx=oc, is_expiry_day=self.api.is_expiry_day(symbol),
                                    extra_blocks=[] if allowed else [why], exchange=exch)
+        scan_timing.mark("evaluated")
         if df.attrs.get("source") == "yahoo":
             res["signal"] = "HOLD"
             res["blocked_by"] = ["Angel One candles nahi aaye — delayed Yahoo data par trade nahi"] + \
@@ -148,12 +175,50 @@ class TradingBot:
         res["expiry_day"] = self.api.is_expiry_day(symbol)
         res["scanned_at"] = clock.now().strftime("%H:%M:%S")
         if res.get("candidate_direction") and has_opt:
+            scan_timing.mark("plan_start")
             res["trade_plan"] = self.fo.prepare_option_trade(symbol, res)
+            scan_timing.mark("plan_ready")
         self.signals[symbol] = res
         return res
 
+    def _history(self, symbol, tf, bm, days):
+        """
+        Candles for a scan. Measured: re-downloading the whole history on every scan was 80-98% of scan time
+        (mostly Angel's rate-limit retries). Closed candles never change, so they are kept; a scan asks Angel for
+        the newest day only, and only once a new candle has closed. Same throttle and rate limits as before.
+        Delayed (Yahoo) or short (truncated) data is never cached and never merged into Angel candles.
+        """
+        key, today = (symbol, tf), clock.now().date()
+        cache = self.__dict__.setdefault("_hist", {})
+        entry = cache.get(key)
+        if entry is not None and entry["day"] == today:
+            # a candle that was still forming when it was downloaded is NOT complete, even after the clock passes its end
+            idx = entry["df"].index
+            complete = idx[idx + pd.Timedelta(minutes=bm) <= pd.Timestamp(entry["fetched"])]
+            newest_due = pd.Timestamp(clock.now()).floor(f"{bm}min") - pd.Timedelta(minutes=bm)
+            if len(complete) and complete[-1] >= newest_due:
+                scan_timing.add("history_cache_hit")
+                return entry["df"]
+            tail = self.api.get_historical_data(symbol, "NSE", tf, days=1)
+            scan_timing.add("history_tail_fetch")
+            if tail is not None and not tail.empty and tail.attrs.get("source") == "angel" and not tail.attrs.get("truncated"):
+                merged = pd.concat([entry["df"], tail])
+                merged = merged[~merged.index.duplicated(keep="last")].sort_index()
+                merged.attrs = dict(entry["df"].attrs)
+                entry["df"], entry["fetched"] = merged, clock.now()
+                return merged
+            return tail if tail is not None and not tail.empty else entry["df"]  # delayed data stays labelled as delayed
+        df = self.api.get_historical_data(symbol, "NSE", tf, days=days)
+        scan_timing.add("history_full_fetch")
+        if df is not None and not df.empty and df.attrs.get("source") == "angel" and not df.attrs.get("truncated"):
+            cache[key] = {"day": today, "df": df, "fetched": clock.now()}
+        return df
+
     def scan_all(self):
         out = {}
+        self.scan_timing = {}
+        cycle_start = scan_timing.wall()
+        cycle_t0 = time.perf_counter()
         for sym in self.settings.get("watchlist"):
             try:
                 out[sym] = self.scan_symbol(sym)
@@ -161,7 +226,15 @@ class TradingBot:
                 logger.exception(f"scan {sym} failed")
                 out[sym] = {"symbol": sym, "signal": "HOLD", "summary": f"Error: {e}", "blocked_by": [str(e)], "checks": []}
                 self.signals[sym] = out[sym]
+        total = round(time.perf_counter() - cycle_t0, 3)
         self.last_scan = clock.now().strftime("%H:%M:%S")
+        self.last_scan_timing = {"start": cycle_start, "end": scan_timing.wall(), "total_s": total,
+                                 "history": "closed_candles_cached", "symbols": self.scan_timing}
+        scan_timing.append_log(self.last_scan_timing)
+        logger.info("scan timing: total %.1fs | %s", total, "; ".join(
+            f"{s} {r['total_s']}s (rest {r['count'].get('rest_calls', 0):.0f} calls, throttle "
+            f"{r['count'].get('throttle_wait_s', 0):.1f}s, retries {r['count'].get('history_retries', 0):.0f})"
+            for s, r in self.scan_timing.items()))
         return out
 
     # ------------------------------------------------------------------

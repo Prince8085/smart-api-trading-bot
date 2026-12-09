@@ -8,6 +8,7 @@ smartapi-python>=1.5.5
 pyotp>=2.9
 logzero
 websocket-client
+gunicorn; sys_platform != "win32"   # production server (Render/Linux)
 # optional
 yfinance        # fallback candles if Angel One is unavailable
 groq            # optional AI commentary
