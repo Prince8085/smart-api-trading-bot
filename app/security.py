@@ -81,7 +81,9 @@ def protect(app):
         origin = request.headers.get("Origin")
         if request.method != "GET" and origin and urlsplit(origin).netloc != request.host:
             return jsonify(success=False, error="Cross-site request refused"), 403
-        if _is_loopback(request.remote_addr) or session.get("ok"):
+        # Behind a proxy (Render) every request looks local; a forwarded header means it came from outside.
+        local = _is_loopback(request.remote_addr) and not request.headers.get("X-Forwarded-For")
+        if local or session.get("ok"):
             return None
         if not password():
             return jsonify(success=False, error="Remote access is off. Set DASHBOARD_PASSWORD in .env."), 403
