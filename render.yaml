@@ -20,7 +20,7 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: DATA_MODE
-        value: sim            # built-in simulator, runs 24x7. Use "live" + Angel keys below for real market data.
+        value: live           # real Angel One market data (orders stay PAPER). Use "sim" for the built-in simulator.
       - key: PAPER_TRADING
         value: "true"
       - key: DASHBOARD_PASSWORD
