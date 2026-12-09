@@ -52,6 +52,16 @@ def round_tick(x, tick=0.05):
     return round(round(x / tick) * tick, 2)
 
 
+def _used_by_bot(r):
+    """Scrip master has ~2 lakh rows; keep only what the bot trades (Render free has 512 MB)."""
+    seg = r.get("exch_seg")
+    if seg == "NSE":
+        return str(r.get("symbol", "")).endswith("-EQ")
+    if seg == "CDS":
+        return r.get("instrumenttype") == "FUTCUR"
+    return seg in ("NFO", "BFO", "MCX")
+
+
 class SmartAPIWrapper:
     is_simulation = False
 
@@ -192,23 +202,29 @@ class SmartAPIWrapper:
                 if not os.path.exists(SCRIP_MASTER_FILE):
                     return pd.DataFrame()
                 with open(SCRIP_MASTER_FILE, "r") as f:
-                    df = pd.DataFrame(json.load(f))
+                    rows = json.load(f, object_hook=lambda r: r if _used_by_bot(r) else None)
+                df = pd.DataFrame([r for r in rows if r is not None])
+                del rows
                 self._sm = df
-                opt = df[(df["exch_seg"] == "NFO") & (df["instrumenttype"] == "OPTIDX")].copy()
-                opt["strike_num"] = pd.to_numeric(opt["strike"], errors="coerce") / 100.0
-                opt["expiry_dt"] = pd.to_datetime(opt["expiry"], format="%d%b%Y", errors="coerce")
-                opt["lotsize"] = pd.to_numeric(opt["lotsize"], errors="coerce").fillna(1).astype(int)
-                opt["option_type"] = opt["symbol"].str[-2:]
-                self._opt = opt
+                self._opt = None
                 return df
             except Exception as e:
                 logger.error(f"Scrip master load error: {e}")
                 return pd.DataFrame()
 
     def options_df(self):
+        """NIFTY-family index options. Built only when asked, to save memory."""
         if self._opt is None:
-            self.get_scrip_master()
-        return self._opt if self._opt is not None else pd.DataFrame()
+            df = self.get_scrip_master()
+            if df.empty:
+                return df
+            opt = df[(df["exch_seg"] == "NFO") & (df["instrumenttype"] == "OPTIDX")].copy()
+            opt["strike_num"] = pd.to_numeric(opt["strike"], errors="coerce") / 100.0
+            opt["expiry_dt"] = pd.to_datetime(opt["expiry"], format="%d%b%Y", errors="coerce")
+            opt["lotsize"] = pd.to_numeric(opt["lotsize"], errors="coerce").fillna(1).astype(int)
+            opt["option_type"] = opt["symbol"].str[-2:]
+            self._opt = opt
+        return self._opt
 
     def _oex(self, symbol):
         r = self.resolve(symbol)

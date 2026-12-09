@@ -65,7 +65,7 @@ class Universe:
         return True
 
     def _build(self, sm):
-        df = sm.copy()
+        df = sm.copy(deep=False)  # new columns only; no second copy of the data
         df["strike_num"] = _num(df["strike"])
         df["tick"] = _num(df["tick_size"]).where(lambda s: s > 0, 0.05)
         df["lotsize"] = pd.to_numeric(df["lotsize"], errors="coerce").fillna(1).astype(int)

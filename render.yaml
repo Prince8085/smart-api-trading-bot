@@ -19,6 +19,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      - key: MALLOC_ARENA_MAX
+        value: "2"            # less memory held by threads on Linux
       - key: DATA_MODE
         value: live           # real Angel One market data (orders stay PAPER). Use "sim" for the built-in simulator.
       - key: PAPER_TRADING
