@@ -14,13 +14,15 @@ services:
     plan: free
     buildCommand: pip install -r requirements.txt
     # ONE worker only: the bot runs as background threads inside the process.
-    startCommand: gunicorn run:app --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:$PORT
-    healthCheckPath: /healthz
+    startCommand: gunicorn run:app --workers 1 --threads 32 --timeout 120 --bind 0.0.0.0:$PORT
+    # no healthCheckPath: on 0.1 CPU a slow reply made Render restart the bot mid-scan
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: MALLOC_ARENA_MAX
         value: "2"            # less memory held by threads on Linux
+      - key: BOT_LITE
+        value: "1"            # no whole-market scanner / recorder on the free plan
       - key: DATA_MODE
         value: live           # real Angel One market data (orders stay PAPER). Use "sim" for the built-in simulator.
       - key: PAPER_TRADING
