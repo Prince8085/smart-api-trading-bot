@@ -106,7 +106,8 @@ class TradingBot:
     def start_agents(self):
         # BOT_LITE=1 (small cloud servers): the whole-market scanner and data recorder are too heavy there.
         import os
-        skip = (self.scanner, self.recorder) if os.getenv("BOT_LITE") == "1" else ()
+        lite = os.getenv("BOT_LITE", "1" if os.getenv("RENDER") else "0") == "1"  # Render sets RENDER=true
+        skip = (self.scanner, self.recorder) if lite else ()
         for a in self.agents:
             if a in skip:
                 a.note = "Off on this server (lite mode)"
